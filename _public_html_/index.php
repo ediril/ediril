@@ -71,7 +71,7 @@ include '_partials/head.php';
 	</div>
 
 	<div class="p-4 mb-4">
-        <h2 class="mb-3">PROJECTS</h2>
+        <h2 class="mb-3" id="projects"><a href="#projects" class="text-decoration-none text-reset">PROJECTS</a></h2>
 		<div class="mb-0">
 			<ul class="list-unstyled">
 			<?php
