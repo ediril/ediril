@@ -22,15 +22,7 @@
       "url": null,
       "description": "Manage WordPress posts as local Markdown files: pull, edit, preview changes, and push from the command line",
       "github_url": "https://github.com/ediril/wpsync",
-      "last_updated": "2026-11-01"
-    },
-    {
-      "id": "qubotu",
-      "name": "Qubotu",
-      "url": "https://qubotu.com",
-      "description": "A personal team of AI agents that runs locally, works on a schedule, and shares results in your browser",
-      "github_url": "https://github.com/ediril/qubotu",
-      "last_updated": "2026-11-01"
+      "last_updated": "2026-12-01"
     },
     {
       "id": "hlsync",
@@ -38,14 +30,14 @@
       "url": "https://hlsync.com",
       "description": "A safer command-line workflow for deploying local projects to shared hosting over FTPS",
       "github_url": "https://github.com/ediril/hlsync",
-      "last_updated": "2026-11-01"
+      "last_updated": "2026-12-01"
     },
     {
       "id": "millionminds",
       "name": "Million Minds AI",
       "url": "https://millionminds.one",
       "description": "Neuroscience-inspired AI Framework",
-      "last_updated": "2026-11-02"
+      "last_updated": "2026-12-02"
     },
     {
       "id": "chatgpt-conversation-exporter",
@@ -75,7 +67,7 @@
       "id": "doshmodo",
       "name": "Doshmodo",
       "url": "https://doshmodo.com",
-      "description": "Find your way of money",
+      "description": "See where your business stands",
       "github_url": null,
       "last_updated": "2026-10-01"
     }
