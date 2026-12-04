@@ -9,6 +9,13 @@
       "last_updated": "2026-11-09"
     },
     {
+      "id": "silverpoint",
+      "name": "Silverpoint Sketching Helper",
+      "description": "A tool to assist with sketching using the Loomis method",
+      "github_url": "https://github.com/ediril/silverpoint",
+      "last_updated": "2026-12-01"
+    },
+    {
       "id": "traqen",
       "name": "Traqen",
       "url": null,
@@ -19,10 +26,10 @@
     {
       "id": "wpsync",
       "name": "WPSync",
-      "url": null,
+      "url": "https://wpsync.dev",
       "description": "Manage WordPress posts as local Markdown files: pull, edit, preview changes, and push from the command line",
       "github_url": "https://github.com/ediril/wpsync",
-      "last_updated": "2026-12-01"
+      "last_updated": "2026-11-30"
     },
     {
       "id": "hlsync",
