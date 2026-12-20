@@ -1,14 +1,6 @@
 {
   "projects": [
     {
-      "id": "voximov",
-      "name": "Voximov",
-      "url": null,
-      "description": "A desktop app for recording and editing a voiceover over a video, with video audio, voice, and music on separate tracks",
-      "github_url": "https://github.com/ediril/voximov",
-      "last_updated": "2026-11-09"
-    },
-    {
       "id": "silverpoint",
       "name": "Silverpoint Sketching Helper",
       "description": "A tool to assist with sketching using the Loomis method",
