@@ -34,37 +34,7 @@ include '_partials/head.php';
 	</div>
 	<?php endif; ?>
 
-    <div class="p-4 mb-5">
-        <h2 class="mb-3"><a href="/notes">NOTES <i class="fa-solid fa-angle-right"></i></a></h2>
-		<div class="mb-0">
-            <?php
-            $notes = getRecentNotes(4);
-
-            if (empty($notes)) {
-                echo '<p class="empty-state">Notes coming soon...</p>';
-            } else {
-                echo '<ul class="list-unstyled">';
-                foreach ($notes as $note) {
-                    echo '<li class="note-item" id="' . htmlspecialchars($note['id']) . '">';
-                    echo '<a href="' . htmlspecialchars($note['url']) . '">' . htmlspecialchars($note['title']) . '</a>';
-
-                    // Display date
-                    echo '<div class="note-date fs-6">' . htmlspecialchars($note['date']) . '</div>';
-
-                    // Display excerpt if available
-                    if (!empty($note['excerpt'])) {
-                        echo '<p class="note-excerpt">' . htmlspecialchars($note['excerpt']) . '</p>';
-                    }
-
-                    echo '</li>';
-                }
-                echo '</ul>';
-            }
-            ?>
-		</div>
-	</div>
-
-	<div class="p-4 mb-4">
+	<div class="p-4 mb-5">
         <h2 class="mb-3" id="projects"><a href="#projects" class="text-decoration-none text-reset">PROJECTS</a></h2>
 		<div class="mb-0">
 			<ul class="list-unstyled">
@@ -95,6 +65,36 @@ include '_partials/head.php';
 			}
 			?>
 			</ul>
+		</div>
+	</div>
+
+    <div class="p-4 mb-4">
+        <h2 class="mb-3"><a href="/notes">NOTES <i class="fa-solid fa-angle-right"></i></a></h2>
+		<div class="mb-0">
+            <?php
+            $notes = getRecentNotes(4);
+
+            if (empty($notes)) {
+                echo '<p class="empty-state">Notes coming soon...</p>';
+            } else {
+                echo '<ul class="list-unstyled">';
+                foreach ($notes as $note) {
+                    echo '<li class="note-item" id="' . htmlspecialchars($note['id']) . '">';
+                    echo '<a href="' . htmlspecialchars($note['url']) . '">' . htmlspecialchars($note['title']) . '</a>';
+
+                    // Display date
+                    echo '<div class="note-date fs-6">' . htmlspecialchars($note['date']) . '</div>';
+
+                    // Display excerpt if available
+                    if (!empty($note['excerpt'])) {
+                        echo '<p class="note-excerpt">' . htmlspecialchars($note['excerpt']) . '</p>';
+                    }
+
+                    echo '</li>';
+                }
+                echo '</ul>';
+            }
+            ?>
 		</div>
 	</div>
 
