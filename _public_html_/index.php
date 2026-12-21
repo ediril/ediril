@@ -37,10 +37,49 @@ include '_partials/head.php';
 	<div class="p-4 mb-5">
         <h2 class="mb-3" id="projects"><a href="#projects" class="text-decoration-none text-reset">PROJECTS</a></h2>
 		<div class="mb-0">
-			<ul class="list-unstyled">
 			<?php
 			$recentProjects = getProjects();
+			$highlightedProjects = [];
+			$otherProjects = [];
+
 			foreach ($recentProjects as $project) {
+				if (!empty($project['highlight']) && count($highlightedProjects) < 4) {
+					$highlightedProjects[] = $project;
+				} else {
+					$otherProjects[] = $project;
+				}
+			}
+			?>
+			<?php if (!empty($highlightedProjects)): ?>
+			<div class="project-cards">
+				<?php foreach ($highlightedProjects as $project): ?>
+				<div class="project-card" id="<?php echo htmlspecialchars($project['id']); ?>">
+					<div class="project-card-header">
+						<?php if (!empty($project['url'])): ?>
+							<a class="project-card-title" href="<?php echo htmlspecialchars($project['url']); ?>"><?php echo htmlspecialchars($project['name']); ?></a>
+						<?php else: ?>
+							<span class="project-card-title project-name"><?php echo htmlspecialchars($project['name']); ?></span>
+						<?php endif; ?>
+						<?php if (!empty($project['github_url']) || !empty($project['instagram_url'])): ?>
+						<span class="project-card-links">
+							<?php if (!empty($project['github_url'])): ?>
+								<a href="<?php echo htmlspecialchars($project['github_url']); ?>" title="GitHub"><i class="fab fa-github"></i></a>
+							<?php endif; ?>
+							<?php if (!empty($project['instagram_url'])): ?>
+								<a href="<?php echo htmlspecialchars($project['instagram_url']); ?>" title="Instagram"><i class="fab fa-instagram"></i></a>
+							<?php endif; ?>
+						</span>
+						<?php endif; ?>
+					</div>
+					<p class="project-card-desc"><?php echo htmlspecialchars($project['description']); ?></p>
+				</div>
+				<?php endforeach; ?>
+			</div>
+			<?php endif; ?>
+			<?php if (!empty($otherProjects)): ?>
+			<ul class="list-unstyled">
+			<?php
+			foreach ($otherProjects as $project) {
 				echo '<li id="' . htmlspecialchars($project['id']) . '">';
 
 				// Projects still in private development may not have a public URL yet.
@@ -65,6 +104,7 @@ include '_partials/head.php';
 			}
 			?>
 			</ul>
+			<?php endif; ?>
 		</div>
 	</div>
 

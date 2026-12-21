@@ -13,6 +13,7 @@
       "url": null,
       "description": "A lightweight personal tracker for active work scattered across Jira, Slack, docs, GitHub, email, and browser tabs",
       "github_url": "https://github.com/ediril/traqen",
+      "highlight": true,
       "last_updated": "2026-10-25"
     },
     {
@@ -36,6 +37,7 @@
       "name": "Million Minds AI",
       "url": "https://emrahdiril.com/millionminds",
       "description": "Neuroscience-inspired AI Framework",
+      "highlight": true,
       "last_updated": "2026-12-21"
     },
     {
@@ -68,6 +70,7 @@
       "url": "https://doshmodo.com",
       "description": "See where your business stands",
       "github_url": null,
+      "highlight": true,
       "last_updated": "2026-10-01"
     }
   ]
