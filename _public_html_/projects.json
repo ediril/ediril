@@ -34,13 +34,13 @@
     {
       "id": "millionminds",
       "name": "Million Minds AI",
-      "url": "https://millionminds.one",
+      "url": "https://emrahdiril.com/millionminds",
       "description": "Neuroscience-inspired AI Framework",
-      "last_updated": "2026-12-02"
+      "last_updated": "2026-12-21"
     },
     {
       "id": "chatgpt-conversation-exporter",
-      "name": "ChatGPT Conversation Exporter",
+      "name": "ChatGPT Exporter",
       "url": "https://emrahdiril.com/chatgpt-export",
       "github_url": "https://github.com/ediril/ai-chat-exporter/tree/main/chatgpt-export",
       "description": "Export your ChatGPT conversations as clean PDFs or HTML",
@@ -48,7 +48,7 @@
     },
     {
       "id": "claude-conversation-exporter",
-      "name": "Claude Conversation Exporter",
+      "name": "Claude Exporter",
       "url": "https://emrahdiril.com/claude-export",
       "github_url": "https://github.com/ediril/ai-chat-exporter/tree/main/claude-export",
       "description": "Export your Claude conversations as clean PDFs or HTML",
