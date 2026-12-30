@@ -15,10 +15,10 @@
       "last_updated": "2026-12-29"
     },
     {
-      "id": "silverpoint",
-      "name": "Silverpoint Sketching Helper",
+      "id": "loomis",
+      "name": "Loomis Sketching Helper",
       "description": "A tool to assist with sketching using the Loomis method",
-      "github_url": "https://github.com/ediril/silverpoint",
+      "github_url": "https://github.com/ediril/loomis",
       "last_updated": "2026-12-01"
     },
     {
