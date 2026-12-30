@@ -1,6 +1,13 @@
 {
   "projects": [
     {
+      "id": "u64x",
+      "name": "u64x",
+      "description": "A cycle-accurate Commodore 64, C64 Ultimate, and opt-in Ultimate X emulator in Blood",
+      "github_url": "https://github.com/ediril/u64x",
+      "last_updated": "2026-12-30"
+    },
+    {
       "id": "c64-llm",
       "name": "C64 Programmer's LLM",
       "description": "A real LLM running natively on stock C64, trained on the Commodore 64 Programmer's Reference Guide",
