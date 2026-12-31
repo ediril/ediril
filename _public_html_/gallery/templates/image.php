@@ -1,7 +1,7 @@
 <?php include 'partials/head.php'; ?>
 
 <header class="image-bar">
-    <a class="image-bar__back" href="<?php echo escape_html($back_url); ?>" data-nav="back">
+    <a class="image-bar__back" href="<?php echo escape_html($back_url); ?>" data-nav="back" data-shuffle-carry>
         <i class="fas fa-arrow-left me-2"></i>Gallery &middot; <?php echo escape_html($page_title); ?>
     </a>
     <span class="image-bar__position"><?php echo $image['position']; ?> / <?php echo $image['count']; ?></span>
@@ -11,7 +11,7 @@
     <figure class="m-0">
         <div class="image-stage">
             <?php if ($prev_url): ?>
-                <a class="image-stage__nav" href="<?php echo escape_html($prev_url); ?>" rel="prev" data-nav="prev" aria-label="Previous image">
+                <a class="image-stage__nav" href="<?php echo escape_html($prev_url); ?>" rel="prev" data-nav="prev" data-shuffle-carry aria-label="Previous image">
                     <i class="fas fa-chevron-left"></i>
                 </a>
             <?php else: ?>
@@ -26,7 +26,7 @@
                  style="width: min(100%, calc((100svh - 5.5rem) * <?php echo $image['width'] / $image['height']; ?>));">
 
             <?php if ($next_url): ?>
-                <a class="image-stage__nav" href="<?php echo escape_html($next_url); ?>" rel="next" data-nav="next" aria-label="Next image">
+                <a class="image-stage__nav" href="<?php echo escape_html($next_url); ?>" rel="next" data-nav="next" data-shuffle-carry aria-label="Next image">
                     <i class="fas fa-chevron-right"></i>
                 </a>
             <?php else: ?>

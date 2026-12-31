@@ -3,7 +3,6 @@ require_once __DIR__ . '/images.php';
 
 const IMAGES_PER_PAGE = 9;
 const CANONICAL_ORIGIN = 'https://emrahdiril.com';
-const SHUFFLE_COOKIE = 'gallery_shuffle';
 
 define('BASE', rtrim(dirname($_SERVER['SCRIPT_NAME']), '/') . '/');
 
@@ -23,16 +22,18 @@ function canonical_url($path) {
     return CANONICAL_ORIGIN . $path;
 }
 
-function grid_url($folder, $page = 1) {
+function grid_url($folder, $page = 1, $shuffle = null) {
     $query = array_filter([
         'g' => $folder === DEFAULT_GROUP ? null : $folder,
         'page' => $page > 1 ? $page : null,
-    ]);
+        'shuffle' => $shuffle,
+    ], fn($v) => $v !== null);
     return BASE . ($query ? '?' . http_build_query($query) : '');
 }
 
-function page_url($folder, $file) {
-    return BASE . gallery_page_path($folder, $file);
+function page_url($folder, $file, $shuffle = null) {
+    $url = BASE . gallery_page_path($folder, $file);
+    return $shuffle !== null ? $url . '?shuffle=' . rawurlencode($shuffle) : $url;
 }
 
 // Same seed, same order, so a shuffled visit can page back and forth through one random order.
@@ -40,18 +41,6 @@ function shuffled($files, $seed) {
     $keys = array_map(fn($file) => md5("$seed/$file"), $files);
     array_multisort($keys, $files);
     return $files;
-}
-
-function set_shuffle_cookie($value) {
-    $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
-        || (($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? '') === 'https');
-    setcookie(SHUFFLE_COOKIE, $value, [
-        'expires' => 0,
-        'path' => BASE,
-        'secure' => $secure,
-        'httponly' => true,
-        'samesite' => 'Lax',
-    ]);
 }
 
 function redirect($url, $status = 301) {
@@ -126,19 +115,18 @@ foreach ($canonical_groups as $folder => $files) {
     }
 }
 
-// Toggle shuffle via POST + cookie so shuffle state never pollutes crawlable URLs.
-if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['toggle_shuffle'])) {
-    $want = $_POST['toggle_shuffle'] === 'on'
-        ? (string) random_int(1, 999999999)
-        : 'off';
-    set_shuffle_cookie($want);
-    $target_group = array_key_exists($_POST['g'] ?? '', $canonical_groups) ? $_POST['g'] : DEFAULT_GROUP;
-    redirect(grid_url($target_group, 1), 303);
-}
-
 $request_uri = $_SERVER['REQUEST_URI'] ?? BASE;
 $request_path = parse_url($request_uri, PHP_URL_PATH) ?? BASE;
 $request_query = parse_url($request_uri, PHP_URL_QUERY);
+
+// Validate ?shuffle= param if present: valid values are 'off' or 1..999999999.
+$has_shuffle_param = array_key_exists('shuffle', $_GET);
+$raw_shuffle = $_GET['shuffle'] ?? null;
+$valid_shuffle_param = match (true) {
+    $raw_shuffle === 'off' => 'off',
+    is_string($raw_shuffle) && (bool) preg_match('/^[1-9]\d{0,8}$/', $raw_shuffle) => $raw_shuffle,
+    default => null,
+};
 
 if ($request_path === rtrim(BASE, '/')) {
     $params = [];
@@ -147,7 +135,7 @@ if ($request_path === rtrim(BASE, '/')) {
     }
     $target_group = array_key_exists($params['g'] ?? '', $canonical_groups) ? $params['g'] : DEFAULT_GROUP;
     $target_page = (isset($params['page']) && preg_match('/^[1-9]\d*$/', (string) $params['page'])) ? (int) $params['page'] : 1;
-    redirect(grid_url($target_group, $target_page));
+    redirect(grid_url($target_group, $target_page, $valid_shuffle_param));
 }
 if (!str_starts_with($request_path, BASE)) {
     not_found();
@@ -161,13 +149,6 @@ if ($rel_path === 'sitemap.xml') {
 $trimmed_rel = rtrim($rel_path, '/');
 $segments = $trimmed_rel === '' ? [''] : array_map('rawurldecode', explode('/', $trimmed_rel));
 
-$cookie_shuffle = $_COOKIE[SHUFFLE_COOKIE] ?? null;
-$resolved_cookie = match (true) {
-    $cookie_shuffle === 'off' => 'off',
-    is_string($cookie_shuffle) && (bool) preg_match('/^[1-9]\d{0,8}$/', $cookie_shuffle) => $cookie_shuffle,
-    default => null,
-};
-
 if ($segments === [''] || $segments === ['index.php']) {
     if (isset($_GET['g']) && !array_key_exists($_GET['g'], $canonical_groups)) {
         not_found();
@@ -178,7 +159,7 @@ if ($segments === [''] || $segments === ['index.php']) {
 
     if (isset($_GET['page'])) {
         if (!is_string($_GET['page']) || !preg_match('/^[1-9]\d*$/', $_GET['page'])) {
-            redirect(grid_url($current_group, 1));
+            redirect(grid_url($current_group, 1, $valid_shuffle_param));
         }
         $current_page = (int) $_GET['page'];
         if (count($canonical_files) > 0 && $current_page > $total_pages) {
@@ -188,24 +169,27 @@ if ($segments === [''] || $segments === ['index.php']) {
         $current_page = 1;
     }
 
-    $canonical_grid_path = grid_url($current_group, $current_page);
-    if ($request_uri !== $canonical_grid_path) {
-        redirect($canonical_grid_path);
+    // Normalize non-canonical grid URLs (/gallery/index.php, ?g=abstract, ?page=1, invalid ?shuffle=).
+    $expected_grid_uri = grid_url($current_group, $current_page, $valid_shuffle_param);
+    if ($request_uri !== $expected_grid_uri) {
+        redirect($expected_grid_uri);
     }
 
-    // Keep shuffle on by default for browser visits via a session cookie on page 1,
-    // while cookieless crawlers paging through page 2+ see deterministic order.
-    if ($resolved_cookie === 'off') {
+    // Reshuffle fresh on every load/refresh of page 1 when no ?shuffle= param is set.
+    // Page 2+ without ?shuffle= stays deterministic for crawlers.
+    if ($valid_shuffle_param === 'off') {
         $shuffle_seed = null;
-    } elseif ($resolved_cookie !== null) {
-        $shuffle_seed = $resolved_cookie;
+    } elseif ($valid_shuffle_param !== null) {
+        $shuffle_seed = $valid_shuffle_param;
     } elseif ($current_page === 1) {
         $shuffle_seed = (string) random_int(1, 999999999);
-        set_shuffle_cookie($shuffle_seed);
     } else {
         $shuffle_seed = null;
     }
     define('SHUFFLE', $shuffle_seed);
+
+    // Carried by client-side clicks in script.js so HTML <a href> links stay clean for search engines.
+    $client_shuffle = SHUFFLE ?? ($valid_shuffle_param === 'off' ? 'off' : null);
 
     $groups = SHUFFLE
         ? array_map(fn($files) => shuffled($files, SHUFFLE), $canonical_groups)
@@ -221,6 +205,7 @@ if ($segments === [''] || $segments === ['index.php']) {
         ];
     }, array_slice($group_files, ($current_page - 1) * IMAGES_PER_PAGE, IMAGES_PER_PAGE));
 
+    $canonical_grid_path = grid_url($current_group, $current_page);
     $group_name_label = $current_group !== null ? group_label($current_group) : 'Gallery';
     $full_title = $current_page > 1
         ? "{$group_name_label} (Page {$current_page}) - Emrah Diril Gallery"
@@ -229,6 +214,7 @@ if ($segments === [''] || $segments === ['index.php']) {
         . count($canonical_files) . " works"
         . ($current_page > 1 ? ", page {$current_page} of {$total_pages}" : '') . ".";
     $canonical = canonical_url($canonical_grid_path);
+    $robots = $has_shuffle_param ? 'noindex, follow' : null;
     $rel_prev = $current_page > 1 ? canonical_url(grid_url($current_group, $current_page - 1)) : null;
     $rel_next = $current_page < $total_pages ? canonical_url(grid_url($current_group, $current_page + 1)) : null;
     $og = [
@@ -238,7 +224,6 @@ if ($segments === [''] || $segments === ['index.php']) {
         'image' => isset($images[0]) ? canonical_url($images[0]['src']) : null,
     ];
 
-    header('Vary: Cookie');
     include __DIR__ . '/templates/index.php';
     exit;
 }
@@ -249,7 +234,7 @@ if (!isset($canonical_groups[$segments[0]])) {
 $folder = $segments[0];
 
 if (count($segments) === 1) {
-    redirect(grid_url($folder, 1));
+    redirect(grid_url($folder, 1, $valid_shuffle_param));
 }
 
 $canonical_index = count($segments) === 2
@@ -262,14 +247,17 @@ if ($canonical_index === false) {
 $file = $canonical_groups[$folder][$canonical_index];
 $canonical_image_path = page_url($folder, $file);
 
-// 301 redirect legacy ?shuffle=... URLs, extra query strings, or trailing slashes to the clean canonical URL.
-if (($request_query !== null && $request_query !== '') || str_ends_with($request_path, '/')) {
-    redirect($canonical_image_path);
+// 301 redirect trailing slashes, invalid ?shuffle= values, or extra query parameters.
+$extra_params = array_diff_key($_GET, ['shuffle' => true]);
+$invalid_shuffle = $has_shuffle_param && $valid_shuffle_param === null;
+if (str_ends_with($request_path, '/') || !empty($extra_params) || $invalid_shuffle) {
+    redirect(page_url($folder, $file, $valid_shuffle_param));
 }
 
-// Follow the visitor's shuffle cookie if present; otherwise stay deterministic for crawlers and direct links.
-$shuffle_seed = ($resolved_cookie !== null && $resolved_cookie !== 'off') ? $resolved_cookie : null;
+// Only shuffle image pages when explicitly requested via ?shuffle=<seed>, so direct/crawler hits stay deterministic.
+$shuffle_seed = ($valid_shuffle_param !== null && $valid_shuffle_param !== 'off') ? $valid_shuffle_param : null;
 define('SHUFFLE', $shuffle_seed);
+$client_shuffle = SHUFFLE ?? ($valid_shuffle_param === 'off' ? 'off' : null);
 
 $files = SHUFFLE ? shuffled($canonical_groups[$folder], SHUFFLE) : $canonical_groups[$folder];
 $index = array_search($file, $files, true);
@@ -298,6 +286,7 @@ $page_title = $meta['collection'];
 $full_title = "{$meta['title']} - Emrah Diril Gallery";
 $meta_description = $meta['description'];
 $canonical = canonical_url($canonical_image_path);
+$robots = $has_shuffle_param ? 'noindex, follow' : null;
 $og = [
     'title' => $full_title,
     'description' => $meta['description'],
@@ -334,5 +323,4 @@ if ($meta['date_iso']) {
     $json_ld['dateCreated'] = $meta['date_iso'];
 }
 
-header('Vary: Cookie');
 include __DIR__ . '/templates/image.php';

@@ -1,12 +1,39 @@
-// Image pages: arrow keys and horizontal swipes follow the Previous/Next links, Escape goes back to the grid.
-// Pages without those links (the grid) are unaffected.
+// Keep HTML links clean for search engines while carrying ?shuffle=<seed|off> across interactive clicks,
+// keyboard navigation (ArrowLeft/ArrowRight/Escape), and horizontal swipes.
+
+function withShuffle(href) {
+    const shuffle = document.body.dataset.shuffle;
+    if (!shuffle) {
+        return href;
+    }
+    const url = new URL(href, window.location.href);
+    if (url.origin === window.location.origin && !url.searchParams.has('shuffle')) {
+        url.searchParams.set('shuffle', shuffle);
+    }
+    return url.toString();
+}
 
 function follow(nav) {
     const link = document.querySelector(`a[data-nav="${nav}"]`);
     if (link) {
-        window.location.href = link.href;
+        window.location.href = withShuffle(link.href);
     }
 }
+
+document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) {
+        return;
+    }
+    const link = event.target.closest('a[data-shuffle-carry]');
+    if (!link) {
+        return;
+    }
+    const target = withShuffle(link.href);
+    if (target !== link.href) {
+        event.preventDefault();
+        window.location.href = target;
+    }
+});
 
 document.addEventListener('keydown', (event) => {
     if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {

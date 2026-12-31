@@ -43,4 +43,4 @@
     <!-- Custom CSS -->
     <link rel="stylesheet" href="<?php echo get_asset_url('styles.css'); ?>">
 </head>
-<body>
+<body<?php if (!empty($client_shuffle)): ?> data-shuffle="<?php echo escape_html($client_shuffle); ?>"<?php endif; ?>>
