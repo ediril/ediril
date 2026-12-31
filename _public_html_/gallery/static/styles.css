@@ -158,6 +158,24 @@ body {
     box-shadow: none;
 }
 
+.image-caption {
+    text-align: center;
+    padding: 0.25rem 1rem 0;
+    color: #6c757d;
+}
+
+.image-caption__title {
+    font-size: 0.95rem;
+    font-weight: 600;
+    color: #262626;
+    margin: 0 0 0.15rem;
+}
+
+.image-caption__meta {
+    font-size: 0.8rem;
+    margin: 0;
+}
+
 /* Footer */
 .footer {
     background: white;

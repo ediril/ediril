@@ -67,25 +67,29 @@ include 'partials/header.php';
         <?php endif; ?>
             <ul class="nav nav-pills" style="background: linear-gradient(135deg, rgba(13,110,253,0.1), rgba(220,53,69,0.1)); border-radius: 15px; padding: 8px; box-shadow: 0 4px 15px rgba(0,0,0,0.1); width: fit-content;">
                 <li class="nav-item">
-                    <a class="nav-link" href="<?php echo escape_html(grid_url($current_group, 1, SHUFFLE ? null : random_int(1, 999999999))); ?>"
-                       title="<?php echo SHUFFLE ? 'Turn off shuffle' : 'Shuffle'; ?>" aria-label="Shuffle" aria-pressed="<?php echo SHUFFLE ? 'true' : 'false'; ?>"
-                       style="<?php if (SHUFFLE): ?>
-                                background: linear-gradient(135deg, #0d6efd, #dc3545) !important;
-                                color: white !important;
-                                border: none !important;
-                              <?php else: ?>
-                                background: rgba(255,255,255,0.1) !important;
-                                color: rgba(255,255,255,0.9) !important;
-                                border: 1px solid rgba(255,255,255,0.2) !important;
-                              <?php endif; ?>
-                              border-radius: 10px !important;
-                              font-weight: 500;
-                              transition: all 0.3s ease;
-                              margin: 2px;
-                              padding: 0.375rem 0.75rem;
-                              font-size: 0.875rem;">
-                        <i class="fas fa-shuffle"></i>
-                    </a>
+                    <form method="post" action="<?php echo escape_html(BASE); ?>" class="m-0">
+                        <input type="hidden" name="toggle_shuffle" value="<?php echo SHUFFLE ? 'off' : 'on'; ?>">
+                        <input type="hidden" name="g" value="<?php echo escape_html($current_group); ?>">
+                        <button type="submit" class="nav-link"
+                           title="<?php echo SHUFFLE ? 'Turn off shuffle' : 'Shuffle'; ?>" aria-label="Shuffle" aria-pressed="<?php echo SHUFFLE ? 'true' : 'false'; ?>"
+                           style="<?php if (SHUFFLE): ?>
+                                    background: linear-gradient(135deg, #0d6efd, #dc3545) !important;
+                                    color: white !important;
+                                    border: none !important;
+                                  <?php else: ?>
+                                    background: rgba(255,255,255,0.1) !important;
+                                    color: rgba(255,255,255,0.9) !important;
+                                    border: 1px solid rgba(255,255,255,0.2) !important;
+                                  <?php endif; ?>
+                                  border-radius: 10px !important;
+                                  font-weight: 500;
+                                  transition: all 0.3s ease;
+                                  margin: 2px;
+                                  padding: 0.375rem 0.75rem;
+                                  font-size: 0.875rem;">
+                            <i class="fas fa-shuffle"></i>
+                        </button>
+                    </form>
                 </li>
             </ul>
         </div>
@@ -118,7 +122,7 @@ include 'partials/header.php';
         <!-- Show More Button -->
         <?php if ($current_page < $total_pages): ?>
         <div class="text-center mt-4 mb-5">
-            <a id="showMoreBtn" class="btn btn-primary btn-lg px-5"
+            <a id="showMoreBtn" class="btn btn-primary btn-lg px-5" rel="next"
                href="<?php echo escape_html(grid_url($current_group, $current_page + 1)); ?>">Show More Art</a>
         </div>
         <?php endif; ?>

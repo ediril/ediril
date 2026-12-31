@@ -18,7 +18,13 @@ include '_partials/head.php';
 	<?php
 	$galleryGroups = gallery_groups();
 	$galleryFolder = array_key_first($galleryGroups);
-	$galleryPicks = $galleryGroups[$galleryFolder] ?? [];
+	$galleryFiles = $galleryGroups[$galleryFolder] ?? [];
+	$galleryCatalog = [];
+	$galleryCount = count($galleryFiles);
+	foreach ($galleryFiles as $i => $f) {
+		$galleryCatalog[$f] = $galleryCount - $i;
+	}
+	$galleryPicks = $galleryFiles;
 	shuffle($galleryPicks);
 	?>
 	<?php if ($galleryFolder !== null): ?>
@@ -26,8 +32,9 @@ include '_partials/head.php';
 		<h2 class="mb-3"><a href="/gallery/">GALLERY <i class="fa-solid fa-angle-right"></i></a></h2>
 		<div class="gallery-strip">
 			<?php foreach (array_slice($galleryPicks, 0, 4) as $file): ?>
+			<?php $galleryMeta = gallery_artwork_meta($galleryFolder, $file, $galleryCatalog[$file]); ?>
 			<a href="/gallery/<?php echo htmlspecialchars(gallery_page_path($galleryFolder, $file)); ?>">
-				<img src="/gallery/<?php echo htmlspecialchars(gallery_image_path($galleryFolder, $file)); ?>" alt="<?php echo htmlspecialchars(pathinfo($file, PATHINFO_FILENAME)); ?>" loading="lazy">
+				<img src="/gallery/<?php echo htmlspecialchars(gallery_image_path($galleryFolder, $file)); ?>" alt="<?php echo htmlspecialchars($galleryMeta['alt']); ?>" loading="lazy">
 			</a>
 			<?php endforeach; ?>
 		</div>

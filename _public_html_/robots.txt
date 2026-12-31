@@ -1,0 +1,5 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://emrahdiril.com/gallery/sitemap.xml
+Sitemap: https://emrahdiril.com/notes/wp-sitemap.xml

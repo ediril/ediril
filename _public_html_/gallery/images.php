@@ -36,3 +36,54 @@ function gallery_image_path($folder, $file) {
 function gallery_page_path($folder, $file) {
     return rawurlencode($folder) . '/' . rawurlencode(pathinfo($file, PATHINFO_FILENAME));
 }
+
+// Human-readable label for a gallery folder (e.g. "abstract" -> "Abstract").
+function gallery_group_label($folder) {
+    return ucwords(str_replace(['-', '_'], ' ', $folder));
+}
+
+// Unique, human-readable metadata for a single artwork derived from its folder, filename, and
+// 1-based catalog number (counted oldest-first so numbers stay stable as new works are added).
+function gallery_artwork_meta($folder, $file, $catalog_number, $width = null, $height = null) {
+    $slug = pathinfo($file, PATHINFO_FILENAME);
+    $collection = gallery_group_label($folder);
+    $singular = match (strtolower($folder)) {
+        'abstract' => 'Abstract Artwork',
+        'drawings' => 'Drawing',
+        default => $collection . ' Artwork',
+    };
+
+    $date_iso = null;
+    $date_human = null;
+
+    if (preg_match('/^(\d{2})(\d{2})(\d{2})-\d{6}_IMG_(\d+)$/', $slug, $m)) {
+        $date_iso = "20{$m[1]}-{$m[2]}-{$m[3]}";
+        $ts = strtotime($date_iso);
+        $date_human = $ts ? date('F j, Y', $ts) : $date_iso;
+        $code = $m[4];
+    } elseif (preg_match('/^(\d{4}-[0-9a-f]+)_/i', $slug, $m)) {
+        $code = $m[1];
+    } else {
+        $code = strlen($slug) > 20 ? substr($slug, 0, 20) : $slug;
+    }
+
+    $title = "{$singular} #{$catalog_number} ({$code})";
+    $alt = "Original " . strtolower($singular) . " #{$catalog_number} ({$code}) by Emrah Diril"
+        . ($date_human ? ", {$date_human}" : '');
+
+    $dims = ($width && $height) ? " ({$width}×{$height}px)" : '';
+    $created = $date_human ? ", created {$date_human}" : '';
+    $description = "Original " . strtolower($singular) . " #{$catalog_number} ({$code}) by Emrah Diril{$created}{$dims}. Part of the {$collection} collection in Emrah Diril's art gallery.";
+
+    return [
+        'slug' => $slug,
+        'code' => $code,
+        'collection' => $collection,
+        'title' => $title,
+        'alt' => $alt,
+        'description' => $description,
+        'date_iso' => $date_iso,
+        'date_human' => $date_human,
+        'catalog_number' => $catalog_number,
+    ];
+}
