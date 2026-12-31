@@ -42,3 +42,19 @@ curl -u 'USER:APP_PASSWORD' -X POST \
   -d '{"meta":{"subtitle":"How I got better at piano by ear"}}' \
   https://emrahdiril.com/notes/wp-json/wp/v2/posts/POST_ID
 ```
+
+## mu-plugins/sitemap.php
+
+Trims `/notes/wp-sitemap.xml` down to posts and pages (which includes the
+`/notes/` index) by removing the `users` (author archive) and `taxonomies`
+(category/tag archives) sitemap providers.
+
+### Install
+
+```sh
+mkdir -p _public_html_/notes/wp-content/mu-plugins
+cp wordpress/mu-plugins/sitemap.php _public_html_/notes/wp-content/mu-plugins/
+```
+
+On the server, copy it into `/var/www/emrahdiril/notes/wp-content/mu-plugins/`.
+To undo, delete the file.
