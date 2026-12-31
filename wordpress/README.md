@@ -56,5 +56,6 @@ mkdir -p _public_html_/notes/wp-content/mu-plugins
 cp wordpress/mu-plugins/sitemap.php _public_html_/notes/wp-content/mu-plugins/
 ```
 
-On the server, copy it into `/var/www/emrahdiril/notes/wp-content/mu-plugins/`.
+On the server, copy it into `/var/www/emrahdiril/notes/wp-content/mu-plugins/`
+(and `/var/www/emrahdiril/millionminds/notes/wp-content/mu-plugins/` for Million Minds).
 To undo, delete the file.
