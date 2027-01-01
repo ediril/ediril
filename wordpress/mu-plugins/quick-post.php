@@ -123,6 +123,25 @@ function emd_qp_x_status($url) {
 }
 
 /**
+ * Helper: check if a URL clearly points to an image (by extension or X pbs.twimg.com media path).
+ */
+function emd_qp_is_image_url($url) {
+    $parts = wp_parse_url($url);
+    if (!$parts || empty($parts['host'])) {
+        return false;
+    }
+    $path = strtolower($parts['path'] ?? '');
+    if (preg_match('/\.(?:jpe?g|png|gif|webp|avif)$/i', $path)) {
+        return true;
+    }
+    $host = strtolower($parts['host']);
+    if ($host === 'pbs.twimg.com' && str_starts_with($path, '/media/')) {
+        return true;
+    }
+    return false;
+}
+
+/**
  * Helper: resolve a potentially relative URL (such as og:image) against a base URL.
  */
 function emd_qp_resolve_url($maybe_relative, $base_url) {
@@ -267,7 +286,7 @@ function emd_qp_inline_markdown($html) {
 /**
  * Helper: parse Markdown lines (preserving inline HTML from toolbar) into WordPress Gutenberg blocks.
  */
-function emd_qp_markdown_lines_to_blocks($raw_text, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id) {
+function emd_qp_markdown_lines_to_blocks($raw_text, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id, $attached_image_urls = []) {
     $text = str_replace(["\r\n", "\r"], "\n", $raw_text);
     $text = preg_replace('#<br\s*/?>#i', "\n", $text);
     $lines = explode("\n", $text);
@@ -414,6 +433,13 @@ function emd_qp_markdown_lines_to_blocks($raw_text, &$blocks, &$embedded_yt_ids,
             }
             continue;
         }
+        // If a standalone line is an image URL already attached in the media grid, don't duplicate the raw URL as text.
+        if (isset($attached_image_urls[$plain])) {
+            continue;
+        }
+        if (preg_match('/^!\[[^\]]*\]\((https?:\/\/[^\s\)]+)\)$/i', $plain, $mdimg) && isset($attached_image_urls[$mdimg[1]])) {
+            continue;
+        }
 
         $rendered_lines = array_map('emd_qp_inline_markdown', $p_lines);
         $blocks[] = "<!-- wp:paragraph -->\n<p>" . implode("<br>", $rendered_lines) . "</p>\n<!-- /wp:paragraph -->";
@@ -471,6 +497,21 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
         }
     }
 
+    $valid_images = [];
+    $attached_image_urls = [];
+    foreach ((array) $images as $img) {
+        if (!is_array($img) || empty($img['url'])) {
+            continue;
+        }
+        $img_id = isset($img['id']) ? (int) $img['id'] : 0;
+        $img_url = esc_url_raw((string) $img['url']);
+        $img_alt = sanitize_text_field((string) ($img['alt'] ?? ''));
+        if ($img_url !== '' && preg_match('#^https?://#i', $img_url)) {
+            $valid_images[] = ['id' => $img_id, 'url' => $img_url, 'alt' => $img_alt];
+            $attached_image_urls[$img_url] = true;
+        }
+    }
+
     if ($clean !== '' && class_exists('DOMDocument')) {
         $prev = libxml_use_internal_errors(true);
         $dom = new DOMDocument('1.0', 'UTF-8');
@@ -481,13 +522,13 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
         $root = $dom->getElementById('emd-root');
         if ($root) {
             $md_buf = [];
-            $flush_md = function () use (&$md_buf, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id) {
+            $flush_md = function () use (&$md_buf, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id, $attached_image_urls) {
                 if (empty($md_buf)) {
                     return;
                 }
                 $joined = implode("\n", $md_buf);
                 $md_buf = [];
-                emd_qp_markdown_lines_to_blocks($joined, $blocks, $embedded_yt_ids, $explicit_yt_by_id, $embedded_x_ids, $explicit_x_by_id);
+                emd_qp_markdown_lines_to_blocks($joined, $blocks, $embedded_yt_ids, $explicit_yt_by_id, $embedded_x_ids, $explicit_x_by_id, $attached_image_urls);
             };
 
             $inline_line = '';
@@ -567,7 +608,7 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
             $flush_md();
         }
     } elseif ($clean !== '') {
-        emd_qp_markdown_lines_to_blocks($clean, $blocks, $embedded_yt_ids, $explicit_yt_by_id, $embedded_x_ids, $explicit_x_by_id);
+        emd_qp_markdown_lines_to_blocks($clean, $blocks, $embedded_yt_ids, $explicit_yt_by_id, $embedded_x_ids, $explicit_x_by_id, $attached_image_urls);
     }
 
     // Append any explicit YouTube or X embeds that weren't already placed inline.
@@ -584,27 +625,23 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
         }
     }
 
-    // Append uploaded images (single wp:image or multi-image wp:gallery).
-    $valid_images = [];
-    foreach ((array) $images as $img) {
-        if (!is_array($img) || empty($img['url'])) {
-            continue;
-        }
-        $img_id = isset($img['id']) ? (int) $img['id'] : 0;
-        $img_url = esc_url_raw((string) $img['url']);
-        $img_alt = sanitize_text_field((string) ($img['alt'] ?? ''));
-        if ($img_url !== '') {
-            $valid_images[] = ['id' => $img_id, 'url' => $img_url, 'alt' => $img_alt];
-        }
-    }
-    if (count($valid_images) === 1) {
-        $blocks[] = emd_qp_image_block($valid_images[0]);
-    } elseif (count($valid_images) > 1) {
+    // Append attached images: full width when single, X-style side-by-side grid when 2+.
+    $img_count = count($valid_images);
+    if ($img_count === 1) {
+        $blocks[] = emd_qp_image_block($valid_images[0], 'emd-media-single');
+    } elseif ($img_count > 1) {
         $inner_imgs = [];
         foreach ($valid_images as $img) {
             $inner_imgs[] = emd_qp_image_block($img);
         }
-        $blocks[] = "<!-- wp:gallery {\"linkTo\":\"none\"} -->\n<figure class=\"wp-block-gallery has-nested-images columns-default is-cropped\">\n"
+        $variant = $img_count <= 4 ? (string) $img_count : 'many';
+        $grid_classes = 'emd-media-grid emd-media-grid--' . $variant;
+        $gallery_attrs = wp_json_encode([
+            'columns' => 2,
+            'linkTo' => 'media',
+            'className' => $grid_classes,
+        ], JSON_UNESCAPED_SLASHES);
+        $blocks[] = "<!-- wp:gallery {$gallery_attrs} -->\n<figure class=\"wp-block-gallery has-nested-images columns-2 is-cropped {$grid_classes}\">\n"
             . implode("\n\n", $inner_imgs)
             . "\n</figure>\n<!-- /wp:gallery -->";
     }
@@ -653,16 +690,21 @@ function emd_qp_x_block($url) {
         . "<!-- /wp:embed -->";
 }
 
-function emd_qp_image_block($img) {
-    $attrs = ['sizeSlug' => 'large', 'linkDestination' => 'none'];
+function emd_qp_image_block($img, $extra_class = '') {
+    $attrs = ['sizeSlug' => 'large', 'linkDestination' => 'media'];
     $img_class = '';
     if (!empty($img['id'])) {
         $attrs['id'] = (int) $img['id'];
         $img_class = ' class="wp-image-' . (int) $img['id'] . '"';
     }
+    if ($extra_class !== '') {
+        $attrs['className'] = $extra_class;
+    }
+    $figure_class = trim('wp-block-image size-large ' . $extra_class);
     $json = wp_json_encode($attrs, JSON_UNESCAPED_SLASHES);
+    $safe_url = esc_url($img['url']);
     return "<!-- wp:image {$json} -->\n"
-        . '<figure class="wp-block-image size-large"><img src="' . esc_url($img['url']) . '" alt="' . esc_attr($img['alt']) . '"' . $img_class . '/></figure>'
+        . '<figure class="' . esc_attr($figure_class) . '"><a href="' . $safe_url . '" target="_blank" rel="noopener"><img src="' . $safe_url . '" alt="' . esc_attr($img['alt']) . '"' . $img_class . ' loading="lazy" referrerpolicy="no-referrer"/></a></figure>'
         . "\n<!-- /wp:image -->";
 }
 
@@ -840,6 +882,17 @@ add_action('wp_head', function () {
 .emd-micro-post li{margin:.3rem 0;}
 .entry-content code,.emd-micro-post code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;background:rgba(128,128,128,.12);padding:.1em .35em;border-radius:4px;}
 .entry-content pre code,.emd-micro-post pre code{background:none;padding:0;}
+.emd-media-single{margin:1.25rem 0;border-radius:14px;overflow:hidden;}
+.emd-media-single a,.emd-media-single img{display:block;width:100%;height:auto;}
+.wp-block-gallery.emd-media-grid{display:grid !important;grid-template-columns:1fr 1fr !important;gap:4px !important;border-radius:14px;overflow:hidden;margin:1.25rem 0;}
+.wp-block-gallery.emd-media-grid > .wp-block-image{width:100% !important;max-width:none !important;margin:0 !important;flex:none !important;overflow:hidden;background:rgba(128,128,128,.08);}
+.wp-block-gallery.emd-media-grid > .wp-block-image a{display:block;width:100%;height:100%;}
+.wp-block-gallery.emd-media-grid > .wp-block-image img{display:block;width:100% !important;height:100% !important;object-fit:cover !important;}
+.wp-block-gallery.emd-media-grid--2 > .wp-block-image{aspect-ratio:6/5;}
+.wp-block-gallery.emd-media-grid--3 > .wp-block-image:first-child{grid-row:1 / 3;aspect-ratio:auto;height:100%;}
+.wp-block-gallery.emd-media-grid--3 > .wp-block-image:not(:first-child){aspect-ratio:16/10;}
+.wp-block-gallery.emd-media-grid--4 > .wp-block-image{aspect-ratio:16/10;}
+.wp-block-gallery.emd-media-grid--many > .wp-block-image{aspect-ratio:4/3;}
 .emd-link-card{display:flex;flex-direction:column;border:1px solid rgba(128,128,128,.28);border-radius:14px;overflow:hidden;text-decoration:none !important;color:inherit !important;margin:1.25rem 0;transition:border-color .15s ease,background-color .15s ease;}
 .emd-link-card:hover{border-color:rgba(128,128,128,.55);background-color:rgba(128,128,128,.04);}
 .emd-link-card__media{display:block;width:100%;max-height:340px;overflow:hidden;background:rgba(128,128,128,.08);border-bottom:1px solid rgba(128,128,128,.18);}
@@ -925,13 +978,22 @@ add_action('rest_api_init', function () {
                 ]);
             }
 
+            if (emd_qp_is_image_url($url)) {
+                return rest_ensure_response([
+                    'type' => 'image',
+                    'id' => 0,
+                    'url' => $url,
+                    'alt' => '',
+                ]);
+            }
+
             $resp = wp_safe_remote_get($url, [
                 'timeout' => 6,
                 'redirection' => 3,
                 'limit_response_size' => 524288,
                 'headers' => [
                     'User-Agent' => 'Mozilla/5.0 (compatible; EmrahNotesPreview/1.0; +' . home_url('/') . ')',
-                    'Accept' => 'text/html,application/xhtml+xml',
+                    'Accept' => 'text/html,application/xhtml+xml,image/*',
                 ],
             ]);
             if (is_wp_error($resp)) {
@@ -942,6 +1004,14 @@ add_action('rest_api_init', function () {
                 return new WP_Error('fetch_status', 'Remote returned HTTP ' . $code, ['status' => 422]);
             }
             $ctype = strtolower((string) wp_remote_retrieve_header($resp, 'content-type'));
+            if (str_starts_with($ctype, 'image/')) {
+                return rest_ensure_response([
+                    'type' => 'image',
+                    'id' => 0,
+                    'url' => $url,
+                    'alt' => '',
+                ]);
+            }
             if ($ctype !== '' && !str_contains($ctype, 'text/html') && !str_contains($ctype, 'application/xhtml')) {
                 return new WP_Error('not_html', 'URL is not an HTML page.', ['status' => 422]);
             }
@@ -1280,18 +1350,38 @@ body {
 }
 .media-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
-    gap: 0.5rem;
+    gap: 4px;
+    border-radius: 14px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+}
+.media-grid--1 {
+    grid-template-columns: 1fr;
+}
+.media-grid--2,
+.media-grid--3,
+.media-grid--4,
+.media-grid--many {
+    grid-template-columns: 1fr 1fr;
 }
 .media-item {
     position: relative;
-    border-radius: 12px;
     overflow: hidden;
-    border: 1px solid var(--border);
-    aspect-ratio: 4/3;
     background: var(--chip-bg);
 }
-.media-item img {
+.media-grid--1 .media-item img {
+    width: 100%;
+    height: auto;
+    max-height: 440px;
+    object-fit: cover;
+    display: block;
+}
+.media-grid--2 .media-item { aspect-ratio: 6 / 5; }
+.media-grid--3 .media-item:first-child { grid-row: 1 / 3; height: 100%; }
+.media-grid--3 .media-item:not(:first-child) { aspect-ratio: 16 / 10; }
+.media-grid--4 .media-item { aspect-ratio: 16 / 10; }
+.media-grid--many .media-item { aspect-ratio: 4 / 3; }
+.media-grid:not(.media-grid--1) .media-item img {
     width: 100%;
     height: 100%;
     object-fit: cover;
@@ -1620,7 +1710,8 @@ body {
                 <button type="button" class="fmt-btn" data-cmd="blockquote" title="Quote">“”</button>
                 <button type="button" class="fmt-btn" data-cmd="insertUnorderedList" title="Bullet list">•</button>
                 <button type="button" class="fmt-btn" data-cmd="link" title="Link (⌘K)">🔗</button>
-                <button type="button" class="fmt-btn" id="imageBtn" title="Attach image">🖼</button>
+                <button type="button" class="fmt-btn" id="imageBtn" title="Upload image from computer">🖼</button>
+                <button type="button" class="fmt-btn" id="imageUrlBtn" title="Add image by URL" style="width:auto;padding:0 0.45rem;border-radius:999px;font-size:0.75rem;">IMG URL</button>
                 <input type="file" id="imageInput" accept="image/jpeg,image/png,image/gif,image/webp" multiple style="display:none;">
             </div>
 
@@ -1650,6 +1741,7 @@ body {
     const publishBtn = document.getElementById('publishBtn');
     const banner = document.getElementById('banner');
     const imageBtn = document.getElementById('imageBtn');
+    const imageUrlBtn = document.getElementById('imageUrlBtn');
     const imageInput = document.getElementById('imageInput');
     const slugInput = document.getElementById('slugInput');
     const tagsInput = document.getElementById('tagsInput');
@@ -1719,6 +1811,7 @@ body {
 
     const state = {
         images: [],          // [{ id, url, alt }]
+        dismissedImages: new Set(),
         youtube: new Map(),  // videoId -> preview object
         dismissedYt: new Set(),
         xPosts: new Map(),   // statusId -> preview object
@@ -1778,6 +1871,24 @@ body {
             return m ? m[1] : null;
         } catch {}
         return null;
+    }
+
+    function isLikelyImageUrl(url) {
+        try {
+            const u = new URL(url);
+            if (/\.(?:jpe?g|png|gif|webp|avif)$/i.test(u.pathname)) return true;
+            if (u.hostname.toLowerCase() === 'pbs.twimg.com' && u.pathname.startsWith('/media/')) return true;
+        } catch {}
+        return false;
+    }
+
+    function addImageUrl(url) {
+        const clean = (url || '').trim();
+        if (!/^https?:\/\//i.test(clean)) return false;
+        if (state.images.some((im) => im.url === clean)) return false;
+        state.images.push({ id: 0, url: clean, alt: '' });
+        renderMedia();
+        return true;
     }
 
     function updateCharCount() {
@@ -1900,8 +2011,20 @@ body {
         return walk(doc.body);
     }
 
-    // Drag & drop + file picker images
+    // Drag & drop + file picker + URL images
     imageBtn.addEventListener('click', () => imageInput.click());
+    imageUrlBtn.addEventListener('click', () => {
+        const raw = prompt('Paste image URL (https://...)');
+        if (!raw) return;
+        const url = raw.trim();
+        if (!/^https?:\/\//i.test(url)) {
+            showBanner('err', 'Please enter a valid http(s) image URL.');
+            return;
+        }
+        state.dismissedImages.delete(url);
+        addImageUrl(url);
+        clearBanner();
+    });
     imageInput.addEventListener('change', async () => {
         const files = Array.from(imageInput.files || []);
         imageInput.value = '';
@@ -1950,21 +2073,30 @@ body {
     }
 
     function renderMedia() {
-        if (state.images.length === 0) {
+        const count = state.images.length;
+        if (count === 0) {
             mediaGrid.style.display = 'none';
+            mediaGrid.className = 'media-grid';
             mediaGrid.innerHTML = '';
             return;
         }
+        const variant = count <= 4 ? String(count) : 'many';
         mediaGrid.style.display = 'grid';
+        mediaGrid.className = `media-grid media-grid--${variant}`;
         mediaGrid.innerHTML = state.images.map((img, i) => `
             <div class="media-item">
-                <img src="${esc(img.url)}" alt="">
+                <img src="${esc(img.url)}" alt="" referrerpolicy="no-referrer">
                 <button type="button" class="dismiss-btn" data-remove-img="${i}" title="Remove image">&times;</button>
             </div>
         `).join('');
         mediaGrid.querySelectorAll('[data-remove-img]').forEach((btn) => {
             btn.addEventListener('click', () => {
-                state.images.splice(Number(btn.dataset.removeImg), 1);
+                const idx = Number(btn.dataset.removeImg);
+                const removed = state.images[idx];
+                if (removed && !removed.id && removed.url) {
+                    state.dismissedImages.add(removed.url);
+                }
+                state.images.splice(idx, 1);
                 renderMedia();
             });
         });
@@ -1996,8 +2128,14 @@ body {
     async function scanUrls() {
         const urls = collectUrls();
 
-        // Detect YouTube & X links first
+        // Detect image URLs, YouTube, & X links first
         for (const url of urls) {
+            if (isLikelyImageUrl(url)) {
+                if (!state.dismissedImages.has(url)) {
+                    addImageUrl(url);
+                }
+                continue;
+            }
             const ytId = extractYoutubeId(url);
             if (ytId && !state.youtube.has(ytId) && !state.dismissedYt.has(ytId) && !state.pendingUrls.has(url)) {
                 fetchPreview(url);
@@ -2009,11 +2147,11 @@ body {
             }
         }
 
-        // Detect first non-YouTube/non-X web link for a preview card (if we don't have one yet)
+        // Detect first non-YouTube/non-X/non-image web link for a preview card (if we don't have one yet)
         if (!state.linkPreview) {
             for (const url of urls) {
-                if (extractYoutubeId(url) || extractXStatusId(url)) continue;
-                if (state.dismissedUrls.has(url) || state.pendingUrls.has(url)) continue;
+                if (isLikelyImageUrl(url) || extractYoutubeId(url) || extractXStatusId(url)) continue;
+                if (state.dismissedUrls.has(url) || state.dismissedImages.has(url) || state.pendingUrls.has(url)) continue;
                 fetchPreview(url);
                 break;
             }
@@ -2034,7 +2172,11 @@ body {
             });
             if (!resp.ok) return;
             const data = await resp.json();
-            if (data.type === 'youtube' && data.video_id) {
+            if (data.type === 'image' && data.url) {
+                if (!state.dismissedImages.has(data.url)) {
+                    addImageUrl(data.url);
+                }
+            } else if (data.type === 'youtube' && data.video_id) {
                 if (!state.dismissedYt.has(data.video_id)) {
                     state.youtube.set(data.video_id, data);
                     renderYoutube();
@@ -2181,6 +2323,7 @@ body {
             dateInput.value = '';
             datePicker.value = '';
             state.images = [];
+            state.dismissedImages.clear();
             state.youtube.clear();
             state.dismissedYt.clear();
             state.xPosts.clear();
