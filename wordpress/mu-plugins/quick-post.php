@@ -993,8 +993,14 @@ function emd_qp_extract_post_state($post) {
  * 3) Style .emd-micro-post and .emd-link-card cleanly on the front end.
  */
 add_filter('document_title_parts', function ($parts) {
-    if (is_singular('post') && trim((string) ($parts['title'] ?? '')) === '') {
-        $parts['title'] = emd_qp_text_snippet(get_queried_object_id(), 65);
+    if (is_singular('post')) {
+        $post_id = get_queried_object_id();
+        $seo_title = trim((string) get_post_meta($post_id, '_emd_seo_title', true));
+        if ($seo_title !== '') {
+            $parts['title'] = $seo_title;
+        } elseif (trim((string) ($parts['title'] ?? '')) === '') {
+            $parts['title'] = emd_qp_text_snippet($post_id, 65);
+        }
     }
     return $parts;
 }, 20);
@@ -1283,10 +1289,15 @@ add_action('rest_api_init', function () {
             $cat_ids = array_map('intval', (array) wp_get_post_categories($post->ID));
             $tag_names = wp_get_post_tags($post->ID, ['fields' => 'names']);
             $tags = is_array($tag_names) ? implode(', ', $tag_names) : '';
+            $seo_title = trim((string) get_post_meta($post->ID, '_emd_seo_title', true));
+            if ($seo_title === '' && trim((string) $post->post_title) === '') {
+                $seo_title = emd_qp_text_snippet($post, 65);
+            }
 
             return rest_ensure_response([
                 'id' => (int) $post->ID,
                 'title' => (string) $post->post_title,
+                'seo_title' => $seo_title,
                 'slug' => (string) $post->post_name,
                 'date' => substr((string) $post->post_date, 0, 16),
                 'categories' => $cat_ids,
@@ -1391,6 +1402,12 @@ add_action('rest_api_init', function () {
                 return $post_id;
             }
             wp_set_post_tags($post_id, $tags, false);
+            $seo_title = sanitize_text_field(trim((string) ($req->get_param('seo_title') ?? '')));
+            if ($seo_title !== '') {
+                update_post_meta($post_id, '_emd_seo_title', $seo_title);
+            } else {
+                delete_post_meta($post_id, '_emd_seo_title');
+            }
             update_post_meta($post_id, '_emd_quick_post', '1');
             update_post_meta($post_id, '_emd_quick_post_state', wp_slash(wp_json_encode([
                 'html' => $html,
@@ -1775,14 +1792,19 @@ body {
     align-items: center;
 }
 .slug-row {
-    margin-top: 0.8rem;
-    padding-top: 0.7rem;
+    margin-top: 0.65rem;
+    padding-top: 0.6rem;
     border-top: 1px solid var(--border);
     display: flex;
     align-items: center;
-    gap: 0.2rem;
+    gap: 0.35rem;
     font-size: 0.82rem;
     color: var(--muted);
+}
+.slug-row + .slug-row {
+    margin-top: 0.35rem;
+    padding-top: 0;
+    border-top: none;
 }
 .slug-prefix {
     white-space: nowrap;
@@ -1993,6 +2015,11 @@ body {
         </div>
 
         <div class="slug-row">
+            <span class="slug-prefix">&lt;title&gt;</span>
+            <input type="text" id="seoTitleInput" class="slug-input" style="font-family:inherit;" placeholder="HTML &lt;title&gt; (auto-filled for browser tab &amp; Google)" title="HTML &lt;title&gt; tag only — post stays titleless on the page" aria-label="HTML title tag">
+        </div>
+
+        <div class="slug-row">
             <span class="slug-prefix"><?php echo esc_html(preg_replace('#^https?://#', '', trailingslashit($home))); ?></span>
             <input type="text" id="slugInput" class="slug-input" placeholder="auto-slug" title="URL slug (auto-generated; edit to customize)" aria-label="Post URL slug">
         </div>
@@ -2065,13 +2092,30 @@ body {
     const imageBtn = document.getElementById('imageBtn');
     const imageUrlBtn = document.getElementById('imageUrlBtn');
     const imageInput = document.getElementById('imageInput');
+    const seoTitleInput = document.getElementById('seoTitleInput');
     const slugInput = document.getElementById('slugInput');
     const tagsInput = document.getElementById('tagsInput');
     const dateInput = document.getElementById('dateInput');
     const datePickerBtn = document.getElementById('datePickerBtn');
     const datePicker = document.getElementById('datePicker');
 
+    let seoTitleManual = false;
     let slugManual = false;
+
+    function autoSeoTitle(text) {
+        const cleaned = (text || '')
+            .replace(/https?:\/\/\S+/gi, '')
+            .replace(/[*_`#>~\[\]]+/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+        if (!cleaned) return '';
+        const max = 65;
+        if (cleaned.length <= max) return cleaned;
+        let cut = cleaned.slice(0, max);
+        const lastSpace = cut.lastIndexOf(' ');
+        if (lastSpace > max * 0.5) cut = cut.slice(0, lastSpace);
+        return cut.replace(/[.,;:\s]+$/, '') + '…';
+    }
 
     function slugify(text) {
         const cleaned = (text || '')
@@ -2087,11 +2131,25 @@ body {
             .replace(/^-+|-+$/g, '');
     }
 
-    function syncAutoSlug() {
+    function syncAutoFields() {
+        const text = editor.innerText || '';
+        if (!seoTitleManual) {
+            seoTitleInput.value = autoSeoTitle(text);
+        }
         if (!slugManual) {
-            slugInput.value = slugify(editor.innerText || '');
+            slugInput.value = slugify(text);
         }
     }
+
+    seoTitleInput.addEventListener('input', () => {
+        seoTitleManual = seoTitleInput.value.trim() !== '';
+    });
+    seoTitleInput.addEventListener('blur', () => {
+        if (seoTitleInput.value.trim() === '') {
+            seoTitleManual = false;
+            syncAutoFields();
+        }
+    });
 
     slugInput.addEventListener('input', () => {
         const val = slugInput.value.trim();
@@ -2100,7 +2158,7 @@ body {
     slugInput.addEventListener('blur', () => {
         if (slugInput.value.trim() === '') {
             slugManual = false;
-            syncAutoSlug();
+            syncAutoFields();
         } else {
             slugInput.value = slugInput.value
                 .toLowerCase()
@@ -2152,6 +2210,8 @@ body {
         editBarLabel.textContent = '';
         publishBtn.textContent = 'Post';
         editor.innerHTML = '';
+        seoTitleInput.value = '';
+        seoTitleManual = false;
         slugInput.value = '';
         slugManual = false;
         tagsInput.value = '';
@@ -2202,6 +2262,8 @@ body {
             publishBtn.textContent = 'Update';
 
             editor.innerHTML = data.html || '';
+            seoTitleInput.value = data.seo_title || '';
+            seoTitleManual = Boolean(data.seo_title);
             slugInput.value = data.slug || '';
             slugManual = Boolean(data.slug);
             tagsInput.value = data.tags || '';
@@ -2260,6 +2322,7 @@ body {
             || state.youtube.size
             || state.xPosts.size
             || state.linkPreview
+            || seoTitleInput.value.trim()
             || slugInput.value.trim()
             || tagsInput.value.trim()
             || dateInput.value.trim()
@@ -2344,7 +2407,7 @@ body {
     function updateCharCount() {
         const text = (editor.innerText || '').trim();
         charCount.textContent = text.length;
-        syncAutoSlug();
+        syncAutoFields();
     }
 
     // Category chips toggle styling
@@ -2756,6 +2819,7 @@ body {
                     link_preview: state.linkPreview,
                     categories,
                     tags: tagsInput.value,
+                    seo_title: seoTitleInput.value.trim(),
                     slug: slugInput.value.trim(),
                     date: postDate,
                     status,
