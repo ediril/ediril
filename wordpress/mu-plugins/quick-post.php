@@ -1206,6 +1206,10 @@ function emd_qp_render_composer() {
     $user = wp_get_current_user();
     $avatar = get_avatar_url($user->ID, ['size' => 80]);
     $now_local = current_datetime()->format('Y-m-d\TH:i');
+    $mtime = @filemtime(__FILE__) ?: time();
+    $last_updated = function_exists('wp_date')
+        ? wp_date('M j, Y · g:i:s A T', $mtime)
+        : date('M j, Y · g:i:s A T', $mtime);
     ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -1724,6 +1728,7 @@ body {
 
     <div class="banner" id="banner"></div>
     <p class="hint">⌘+Enter to publish · Paste or drag images directly · YouTube, X &amp; web links auto-preview</p>
+    <p class="hint" style="margin-top:0.25rem;opacity:0.75;">Last updated: <?php echo esc_html($last_updated); ?></p>
 </div>
 
 <script>
