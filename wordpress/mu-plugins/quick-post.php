@@ -252,7 +252,8 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
     ];
 
     $clean = trim(wp_kses((string) $raw_html, $allowed));
-    // Normalize <b>/<i> to semantic tags.
+    // Normalize line endings and <b>/<i> to semantic tags.
+    $clean = str_replace(["\r\n", "\r"], "\n", $clean);
     $clean = preg_replace('#<(/?)b\b#i', '<$1strong', $clean);
     $clean = preg_replace('#<(/?)i\b#i', '<$1em', $clean);
 
@@ -284,18 +285,18 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
 
         $root = $dom->getElementById('emd-root');
         if ($root) {
-            $inline_buf = '';
-            $flush_inline = function () use (&$inline_buf, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id) {
-                $trimmed = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $inline_buf));
-                $inline_buf = '';
+            $emit_paragraphs = function ($html_str) use (&$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id) {
+                // Split on double <br> OR blank lines (\n\n) so pasted plain text keeps paragraph breaks.
+                $normalized = preg_replace('/\n{2,}/', '<br><br>', $html_str);
+                $normalized = preg_replace('/\n/', '<br>', $normalized);
+                $trimmed = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $normalized));
                 if ($trimmed === '') {
                     return;
                 }
-                // Split on double <br> into separate paragraphs.
                 $chunks = preg_split('#(?:<br\s*/?>\s*){2,}#i', $trimmed);
                 foreach ($chunks as $chunk) {
-                    $chunk = trim($chunk);
-                    if ($chunk === '') {
+                    $chunk = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $chunk));
+                    if ($chunk === '' || trim(wp_strip_all_tags($chunk)) === '') {
                         continue;
                     }
                     $plain = trim(wp_strip_all_tags($chunk));
@@ -320,6 +321,15 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                 }
             };
 
+            $inline_buf = '';
+            $flush_inline = function () use (&$inline_buf, $emit_paragraphs) {
+                $buf = $inline_buf;
+                $inline_buf = '';
+                if ($buf !== '') {
+                    $emit_paragraphs($buf);
+                }
+            };
+
             foreach ($root->childNodes as $node) {
                 if ($node->nodeType === XML_TEXT_NODE) {
                     $inline_buf .= esc_html($node->nodeValue);
@@ -335,29 +345,7 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                     foreach ($node->childNodes as $child) {
                         $inner .= $dom->saveHTML($child);
                     }
-                    $inner = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $inner));
-                    if ($inner === '' || trim(wp_strip_all_tags($inner)) === '') {
-                        continue;
-                    }
-                    $plain = trim(wp_strip_all_tags($inner));
-                    $vid = emd_qp_youtube_id($plain);
-                    if ($vid && isset($explicit_yt_by_id[$vid])) {
-                        if (!isset($embedded_yt_ids[$vid])) {
-                            $embedded_yt_ids[$vid] = true;
-                            $blocks[] = emd_qp_youtube_block($explicit_yt_by_id[$vid]);
-                        }
-                        continue;
-                    }
-                    $xs = emd_qp_x_status($plain);
-                    if ($xs && isset($explicit_x_by_id[$xs['id']])) {
-                        if (!isset($embedded_x_ids[$xs['id']])) {
-                            $embedded_x_ids[$xs['id']] = true;
-                            $blocks[] = emd_qp_x_block($explicit_x_by_id[$xs['id']]);
-                        }
-                        continue;
-                    }
-                    $inner = emd_qp_linkify_html($inner);
-                    $blocks[] = "<!-- wp:paragraph -->\n<p>" . $inner . "</p>\n<!-- /wp:paragraph -->";
+                    $emit_paragraphs($inner);
                 } elseif ($tag === 'blockquote') {
                     $flush_inline();
                     $inner = '';
@@ -608,14 +596,20 @@ add_filter('document_title_parts', function ($parts) {
 }, 20);
 
 add_filter('render_block_core/post-title', function ($content, $block, $instance) {
-    if ($content !== '' || !isset($instance->context['queryId'], $instance->context['postId'])) {
+    if (trim((string) $content) !== '') {
         return $content;
     }
-    $post_id = (int) $instance->context['postId'];
+    // Only fill in a clickable snippet when the post-title block is rendered as a link
+    // (post lists, /notes/ index, archives) so single post pages stay genuinely titleless.
+    $is_link = !empty($block['attrs']['isLink']);
+    if (!$is_link && is_singular('post')) {
+        return $content;
+    }
+    $post_id = isset($instance->context['postId']) ? (int) $instance->context['postId'] : get_the_ID();
     if (!$post_id || trim((string) get_the_title($post_id)) !== '') {
         return $content;
     }
-    $snippet = emd_qp_text_snippet($post_id, 140);
+    $snippet = emd_qp_text_snippet($post_id, 90);
     $permalink = get_permalink($post_id);
     if (!$permalink || $snippet === '') {
         return $content;
@@ -626,7 +620,7 @@ add_filter('render_block_core/post-title', function ($content, $block, $instance
 add_action('wp_head', function () {
     ?>
 <style id="emd-quick-post-front">
-.emd-titleless-snippet{margin:0;font-size:1.05rem;line-height:1.45;font-weight:400;}
+.emd-titleless-snippet{margin:0;font-size:1.05rem;line-height:1.4;font-weight:400;min-width:0;}
 .emd-titleless-snippet a{text-decoration:none;}
 .emd-titleless-snippet a:hover{text-decoration:underline;}
 .emd-link-card{display:flex;flex-direction:column;border:1px solid rgba(128,128,128,.28);border-radius:14px;overflow:hidden;text-decoration:none !important;color:inherit !important;margin:1.25rem 0;transition:border-color .15s ease,background-color .15s ease;}
