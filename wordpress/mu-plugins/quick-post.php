@@ -21,6 +21,24 @@ add_action('init', function () {
     );
 });
 
+// Make X/Twitter embeds follow the visitor's OS dark mode setting by setting
+// data-theme="dark" synchronously before platform.x.com/widgets.js hydrates them.
+add_filter('embed_oembed_html', function ($html) {
+    if (!is_string($html) || !str_contains($html, 'twitter-tweet')) {
+        return $html;
+    }
+    $theme_js = '<script>(function(){if(window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches){document.querySelectorAll("blockquote.twitter-tweet:not([data-theme])").forEach(function(b){b.setAttribute("data-theme","dark");});}})();</script>';
+    if (preg_match('#<script\b[^>]*platform\.(?:x|twitter)\.com/widgets\.js#i', $html)) {
+        return preg_replace(
+            '#(<script\b[^>]*platform\.(?:x|twitter)\.com/widgets\.js)#i',
+            $theme_js . "\n$1",
+            $html,
+            1
+        );
+    }
+    return $html . "\n" . $theme_js;
+}, 20);
+
 /**
  * Helper: extract plain-text snippet from a post's content (used for <title>
  * and listing rows when a post has no title).
