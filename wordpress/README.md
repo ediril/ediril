@@ -70,6 +70,7 @@ publishing titleless posts directly to WordPress:
 - Markdown input + rich-text toolbar (paragraphs, bullet/numbered lists, bold, italic, strikethrough, inline & fenced code, quotes, headings, links) + clean paste from X.
 - Images from local drive (file picker, drag-and-drop, clipboard paste to Media Library) or image URLs (`IMG URL` button or pasted directly, including `pbs.twimg.com`); renders full-width for 1 image or an X-style side-by-side grid for 2+ images.
 - Auto-detects YouTube URLs and X/Twitter status URLs (saves native WordPress embed blocks and registers `x.com` oEmbed) plus web links (fetches Open Graph preview image/title/description and embeds a dismissible link preview card).
+- **Load post** button to load and edit an existing post by ID, slug, or URL (or via `?edit=<ID>`), switching the action button to **Update**.
 - Editable URL slug preview (auto-generated from opening words), category picker, optional tags, optional past date/datetime/timestamp (supports picker, `YYYY-MM-DD HH:MM`, ISO 8601, Unix seconds/ms, or X timestamps like `3:45 PM · Dec 15, 2026`; blank = now; future rejected), and `Cmd+Enter` to post.
 - Renders titleless posts as clean excerpts in `/notes/` (with clickable date permalinks and "Read more →" when truncated) and sets `<title>` automatically.
 

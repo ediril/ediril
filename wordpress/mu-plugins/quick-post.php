@@ -807,6 +807,167 @@ function emd_qp_parse_past_date($raw, ?DateTimeImmutable $now = null) {
 }
 
 /**
+ * Helper: reconstruct composer state from a WordPress post (prefers saved _emd_quick_post_state
+ * meta for exact round-tripping, and falls back to parsing Gutenberg blocks for older posts).
+ */
+function emd_qp_extract_post_state($post) {
+    $saved = function_exists('get_post_meta')
+        ? get_post_meta($post->ID, '_emd_quick_post_state', true)
+        : '';
+    if (is_string($saved) && $saved !== '') {
+        $decoded = json_decode($saved, true);
+        if (is_array($decoded) && array_key_exists('html', $decoded)) {
+            return [
+                'html' => (string) ($decoded['html'] ?? ''),
+                'images' => is_array($decoded['images'] ?? null) ? $decoded['images'] : [],
+                'youtube_urls' => is_array($decoded['youtube_urls'] ?? null) ? $decoded['youtube_urls'] : [],
+                'x_urls' => is_array($decoded['x_urls'] ?? null) ? $decoded['x_urls'] : [],
+                'link_preview' => is_array($decoded['link_preview'] ?? null) ? $decoded['link_preview'] : null,
+            ];
+        }
+    }
+
+    $content = (string) $post->post_content;
+    $text_chunks = [];
+    $images = [];
+    $youtube_urls = [];
+    $x_urls = [];
+    $link_preview = null;
+
+    $extract_img = function ($block) use (&$images) {
+        $html = (string) ($block['innerHTML'] ?? '');
+        if (preg_match('/<img\b[^>]*\bsrc=["\']([^"\']+)["\']/i', $html, $im)) {
+            $alt = '';
+            if (preg_match('/\balt=["\']([^"\']*)["\']/i', $html, $am)) {
+                $alt = html_entity_decode($am[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            }
+            $images[] = [
+                'id' => (int) ($block['attrs']['id'] ?? 0),
+                'url' => html_entity_decode($im[1], ENT_QUOTES | ENT_HTML5, 'UTF-8'),
+                'alt' => $alt,
+            ];
+        }
+    };
+
+    $blocks = function_exists('parse_blocks') ? parse_blocks($content) : [];
+    if (empty($blocks) && trim($content) !== '') {
+        $text_chunks[] = trim($content);
+    }
+
+    foreach ($blocks as $block) {
+        $name = $block['blockName'] ?? null;
+        $inner = trim((string) ($block['innerHTML'] ?? ''));
+
+        if ($name === 'core/embed') {
+            $embed_url = trim((string) ($block['attrs']['url'] ?? wp_strip_all_tags($inner)));
+            if ($embed_url !== '') {
+                if (emd_qp_youtube_id($embed_url)) {
+                    $youtube_urls[] = $embed_url;
+                    $text_chunks[] = esc_html($embed_url);
+                } elseif (emd_qp_x_status($embed_url)) {
+                    $x_urls[] = $embed_url;
+                    $text_chunks[] = esc_html($embed_url);
+                } else {
+                    $text_chunks[] = esc_html($embed_url);
+                }
+            }
+        } elseif ($name === 'core/image') {
+            $extract_img($block);
+        } elseif ($name === 'core/gallery') {
+            foreach ((array) ($block['innerBlocks'] ?? []) as $child) {
+                if (($child['blockName'] ?? '') === 'core/image') {
+                    $extract_img($child);
+                }
+            }
+        } elseif ($name === 'core/html' && str_contains($inner, 'emd-link-card')) {
+            if (preg_match('/<a\b[^>]*\bhref=["\']([^"\']+)["\']/i', $inner, $hm)) {
+                $lp_url = html_entity_decode($hm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                $lp_img = '';
+                if (preg_match('/<img\b[^>]*\bsrc=["\']([^"\']+)["\']/i', $inner, $im)) {
+                    $lp_img = html_entity_decode($im[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                }
+                $grab = function ($cls) use ($inner) {
+                    return preg_match('/class=["\'][^"\']*' . preg_quote($cls, '/') . '[^"\']*["\'][^>]*>(.*?)<\/span>/is', $inner, $m)
+                        ? trim(html_entity_decode(wp_strip_all_tags($m[1]), ENT_QUOTES | ENT_HTML5, 'UTF-8'))
+                        : '';
+                };
+                $link_preview = [
+                    'type' => 'link',
+                    'url' => $lp_url,
+                    'domain' => $grab('emd-link-card__domain') ?: preg_replace('/^www\./i', '', (string) wp_parse_url($lp_url, PHP_URL_HOST)),
+                    'title' => $grab('emd-link-card__title'),
+                    'description' => $grab('emd-link-card__desc'),
+                    'image' => $lp_img,
+                ];
+            }
+        } elseif ($name === 'core/paragraph') {
+            if (preg_match('#<p\b[^>]*>(.*?)</p>#is', $inner, $pm)) {
+                $text_chunks[] = trim($pm[1]);
+            } elseif ($inner !== '') {
+                $text_chunks[] = $inner;
+            }
+        } elseif ($name === 'core/list') {
+            $ordered = !empty($block['attrs']['ordered']);
+            $lines = [];
+            $idx = 1;
+            $items = !empty($block['innerBlocks']) ? $block['innerBlocks'] : [];
+            if (!empty($items)) {
+                foreach ($items as $li_block) {
+                    $li_html = (string) ($li_block['innerHTML'] ?? '');
+                    if (preg_match('#<li\b[^>]*>(.*?)</li>#is', $li_html, $lm)) {
+                        $prefix = $ordered ? ($idx++ . '. ') : '* ';
+                        $lines[] = $prefix . trim($lm[1]);
+                    }
+                }
+            } elseif (preg_match_all('#<li\b[^>]*>(.*?)</li>#is', $inner, $lms)) {
+                foreach ($lms[1] as $li_body) {
+                    $prefix = $ordered ? ($idx++ . '. ') : '* ';
+                    $lines[] = $prefix . trim($li_body);
+                }
+            }
+            if (!empty($lines)) {
+                $text_chunks[] = implode('<br>', $lines);
+            }
+        } elseif ($name === 'core/quote') {
+            $q_parts = [];
+            foreach ((array) ($block['innerBlocks'] ?? []) as $qb) {
+                $q_parts[] = trim(wp_strip_all_tags((string) ($qb['innerHTML'] ?? '')));
+            }
+            if (empty($q_parts)) {
+                $q_parts[] = trim(wp_strip_all_tags($inner));
+            }
+            $q_lines = array_map(fn($l) => '&gt; ' . esc_html($l), array_filter($q_parts));
+            if (!empty($q_lines)) {
+                $text_chunks[] = implode('<br>', $q_lines);
+            }
+        } elseif ($name === 'core/heading') {
+            $level = max(1, min(6, (int) ($block['attrs']['level'] ?? 2)));
+            $h_text = preg_replace('#^<h[1-6]\b[^>]*>|</h[1-6]>$#i', '', $inner);
+            $text_chunks[] = str_repeat('#', $level) . ' ' . trim($h_text);
+        } elseif ($name === 'core/code') {
+            if (preg_match('#<code\b[^>]*>(.*?)</code>#is', $inner, $cm)) {
+                $code_text = html_entity_decode($cm[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                $text_chunks[] = '```<br>' . nl2br(esc_html($code_text), false) . '<br>```';
+            }
+        } elseif ($name === 'core/separator') {
+            $text_chunks[] = '---';
+        } elseif ($inner !== '') {
+            $text_chunks[] = $inner;
+        }
+    }
+
+    $html = implode('<br><br>', array_filter($text_chunks, fn($c) => trim($c) !== ''));
+
+    return [
+        'html' => $html,
+        'images' => $images,
+        'youtube_urls' => $youtube_urls,
+        'x_urls' => $x_urls,
+        'link_preview' => $link_preview,
+    ];
+}
+
+/**
  * Titleless post display improvements:
  * 1) Give titleless single posts a sensible <title> from their content (unless subtitle.php already set one).
  * 2) In post lists (/notes/ index, archives), render a clean excerpt (with a "Read more" link when truncated)
@@ -1070,10 +1231,75 @@ add_action('rest_api_init', function () {
         },
     ]);
 
+    register_rest_route(EMD_QP_REST_NS, '/load', [
+        'methods' => 'POST',
+        'permission_callback' => $perm,
+        'callback' => function (WP_REST_Request $req) {
+            $raw = trim((string) ($req->get_param('id') ?? ''));
+            if ($raw === '') {
+                return new WP_Error('invalid_id', 'Enter a post ID or URL.', ['status' => 400]);
+            }
+
+            $post_id = 0;
+            if (preg_match('/^\d+$/', $raw)) {
+                $post_id = (int) $raw;
+            } elseif (preg_match('#^https?://#i', $raw)) {
+                $post_id = (int) url_to_postid($raw);
+            } else {
+                // Allow passing a bare slug as well.
+                $found = get_page_by_path(trim($raw, '/'), OBJECT, 'post');
+                if ($found) {
+                    $post_id = (int) $found->ID;
+                }
+            }
+
+            $post = $post_id > 0 ? get_post($post_id) : null;
+            if (!$post || $post->post_type !== 'post') {
+                return new WP_Error('not_found', 'Post not found.', ['status' => 404]);
+            }
+            if (!current_user_can('edit_post', $post->ID)) {
+                return new WP_Error('forbidden', 'You cannot edit this post.', ['status' => 403]);
+            }
+
+            $state = emd_qp_extract_post_state($post);
+            $cat_ids = array_map('intval', (array) wp_get_post_categories($post->ID));
+            $tag_names = wp_get_post_tags($post->ID, ['fields' => 'names']);
+            $tags = is_array($tag_names) ? implode(', ', $tag_names) : '';
+
+            return rest_ensure_response([
+                'id' => (int) $post->ID,
+                'title' => (string) $post->post_title,
+                'slug' => (string) $post->post_name,
+                'date' => substr((string) $post->post_date, 0, 16),
+                'categories' => $cat_ids,
+                'tags' => $tags,
+                'html' => $state['html'],
+                'images' => $state['images'],
+                'youtube_urls' => $state['youtube_urls'],
+                'x_urls' => $state['x_urls'],
+                'link_preview' => $state['link_preview'],
+                'url' => get_permalink($post->ID),
+                'edit_url' => get_edit_post_link($post->ID, 'raw'),
+            ]);
+        },
+    ]);
+
     register_rest_route(EMD_QP_REST_NS, '/publish', [
         'methods' => 'POST',
         'permission_callback' => $perm,
         'callback' => function (WP_REST_Request $req) {
+            $edit_id = (int) ($req->get_param('post_id') ?? 0);
+            $existing_post = null;
+            if ($edit_id > 0) {
+                $existing_post = get_post($edit_id);
+                if (!$existing_post || $existing_post->post_type !== 'post') {
+                    return new WP_Error('not_found', 'Post not found.', ['status' => 404]);
+                }
+                if (!current_user_can('edit_post', $edit_id)) {
+                    return new WP_Error('forbidden', 'You cannot edit this post.', ['status' => 403]);
+                }
+            }
+
             $html = (string) ($req->get_param('html') ?? '');
             $youtube_urls = (array) ($req->get_param('youtube_urls') ?? []);
             $x_urls = (array) ($req->get_param('x_urls') ?? []);
@@ -1093,10 +1319,12 @@ add_action('rest_api_init', function () {
                 return new WP_Error('empty_post', 'Write something or attach media before posting.', ['status' => 400]);
             }
 
-            // Use custom slug if supplied; otherwise derive a short slug from the first ~6 words.
+            // Use custom slug if supplied; otherwise keep existing slug on edit or derive from first ~6 words on create.
             $custom_slug = trim((string) ($req->get_param('slug') ?? ''));
             if ($custom_slug !== '') {
                 $post_name = sanitize_title($custom_slug);
+            } elseif ($existing_post) {
+                $post_name = (string) $existing_post->post_name;
             } else {
                 $plain = trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags($html)));
                 $plain_no_urls = trim(preg_replace('#https?://\S+#i', '', $plain));
@@ -1106,35 +1334,58 @@ add_action('rest_api_init', function () {
                 $post_name = sanitize_title($slug_seed);
             }
 
-            $post_args = [
-                'post_type' => 'post',
-                'post_status' => $status,
-                'post_title' => '',
-                'post_name' => $post_name,
-                'post_content' => $blocks,
-                'post_author' => get_current_user_id(),
-            ];
-            if ($parsed_date !== null) {
-                $post_args['post_date'] = $parsed_date['post_date'];
-                $post_args['post_date_gmt'] = $parsed_date['post_date_gmt'];
-                $post_args['edit_date'] = true;
-            }
-            if (!empty($cat_ids)) {
-                $post_args['post_category'] = $cat_ids;
+            if ($existing_post) {
+                $post_args = [
+                    'ID' => $edit_id,
+                    'post_name' => $post_name,
+                    'post_content' => $blocks,
+                ];
+                if ($parsed_date !== null) {
+                    $post_args['post_date'] = $parsed_date['post_date'];
+                    $post_args['post_date_gmt'] = $parsed_date['post_date_gmt'];
+                    $post_args['edit_date'] = true;
+                }
+                if (!empty($cat_ids)) {
+                    $post_args['post_category'] = $cat_ids;
+                }
+                $post_id = wp_update_post($post_args, true);
+            } else {
+                $post_args = [
+                    'post_type' => 'post',
+                    'post_status' => $status,
+                    'post_title' => '',
+                    'post_name' => $post_name,
+                    'post_content' => $blocks,
+                    'post_author' => get_current_user_id(),
+                ];
+                if ($parsed_date !== null) {
+                    $post_args['post_date'] = $parsed_date['post_date'];
+                    $post_args['post_date_gmt'] = $parsed_date['post_date_gmt'];
+                    $post_args['edit_date'] = true;
+                }
+                if (!empty($cat_ids)) {
+                    $post_args['post_category'] = $cat_ids;
+                }
+                $post_id = wp_insert_post($post_args, true);
             }
 
-            $post_id = wp_insert_post($post_args, true);
             if (is_wp_error($post_id)) {
                 return $post_id;
             }
-            if (!empty($tags)) {
-                wp_set_post_tags($post_id, $tags, false);
-            }
+            wp_set_post_tags($post_id, $tags, false);
             update_post_meta($post_id, '_emd_quick_post', '1');
+            update_post_meta($post_id, '_emd_quick_post_state', wp_slash(wp_json_encode([
+                'html' => $html,
+                'images' => $images,
+                'youtube_urls' => $youtube_urls,
+                'x_urls' => $x_urls,
+                'link_preview' => is_array($link_preview) ? $link_preview : null,
+            ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)));
 
             return rest_ensure_response([
                 'id' => (int) $post_id,
-                'status' => $status,
+                'updated' => (bool) $existing_post,
+                'status' => get_post_status($post_id),
                 'url' => get_permalink($post_id),
                 'edit_url' => get_edit_post_link($post_id, 'raw'),
             ]);
@@ -1285,6 +1536,40 @@ body {
     text-decoration: none;
 }
 .topbar__links a:hover { color: var(--text); text-decoration: underline; }
+.topbar__btn {
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    border-radius: 999px;
+    padding: 0.22rem 0.7rem;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+.topbar__btn:hover { border-color: var(--accent); color: var(--accent); }
+.edit-bar {
+    display: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    margin-bottom: 0.75rem;
+    padding: 0.5rem 0.85rem;
+    border-radius: 12px;
+    background: rgba(29, 155, 240, 0.12);
+    border: 1px solid rgba(29, 155, 240, 0.35);
+    font-size: 0.85rem;
+}
+.edit-bar.show { display: flex; }
+.edit-bar__cancel {
+    border: none;
+    background: transparent;
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 0.82rem;
+    cursor: pointer;
+    padding: 0.15rem 0.4rem;
+}
+.edit-bar__cancel:hover { text-decoration: underline; }
 
 .card {
     background: var(--card);
@@ -1660,10 +1945,16 @@ body {
 <div class="shell">
     <div class="topbar">
         <a class="topbar__brand" href="<?php echo esc_url($home); ?>"><?php echo esc_html($site_name); ?></a>
-        <div class="topbar__links">
+        <div class="topbar__links" style="align-items:center;">
+            <button type="button" class="topbar__btn" id="loadPostBtn">Load post</button>
             <a href="<?php echo esc_url($home); ?>">View Notes</a>
             <a href="<?php echo esc_url($admin); ?>">WP Admin</a>
         </div>
+    </div>
+
+    <div class="edit-bar" id="editBar">
+        <span id="editBarLabel"></span>
+        <button type="button" class="edit-bar__cancel" id="cancelEditBtn">Cancel edit</button>
     </div>
 
     <div class="card" id="composerCard">
@@ -1744,6 +2035,10 @@ body {
     const linkCardSlot = document.getElementById('linkCardSlot');
     const charCount = document.getElementById('charCount');
     const publishBtn = document.getElementById('publishBtn');
+    const loadPostBtn = document.getElementById('loadPostBtn');
+    const editBar = document.getElementById('editBar');
+    const editBarLabel = document.getElementById('editBarLabel');
+    const cancelEditBtn = document.getElementById('cancelEditBtn');
     const banner = document.getElementById('banner');
     const imageBtn = document.getElementById('imageBtn');
     const imageUrlBtn = document.getElementById('imageUrlBtn');
@@ -1814,7 +2109,9 @@ body {
         }
     });
 
+    const DEFAULT_CAT_ID = <?php echo (int) $default_cat_id; ?>;
     const state = {
+        editingId: null,
         images: [],          // [{ id, url, alt }]
         dismissedImages: new Set(),
         youtube: new Map(),  // videoId -> preview object
@@ -1826,6 +2123,113 @@ body {
         pendingUrls: new Set(),
         uploading: 0,
     };
+
+    function resetComposer() {
+        state.editingId = null;
+        editBar.classList.remove('show');
+        editBarLabel.textContent = '';
+        publishBtn.textContent = 'Post';
+        editor.innerHTML = '';
+        slugInput.value = '';
+        slugManual = false;
+        tagsInput.value = '';
+        dateInput.value = '';
+        datePicker.value = '';
+        document.querySelectorAll('.cat-chip input').forEach((input) => {
+            input.checked = Number(input.value) === DEFAULT_CAT_ID;
+            input.closest('.cat-chip').classList.toggle('selected', input.checked);
+        });
+        state.images = [];
+        state.dismissedImages.clear();
+        state.youtube.clear();
+        state.dismissedYt.clear();
+        state.xPosts.clear();
+        state.dismissedX.clear();
+        state.linkPreview = null;
+        state.dismissedUrls.clear();
+        renderMedia();
+        renderYoutube();
+        renderXPosts();
+        renderLinkCard();
+        updateCharCount();
+        editor.focus();
+    }
+
+    async function loadPostForEdit(idOrUrl) {
+        const query = String(idOrUrl || '').trim();
+        if (!query) return;
+        loadPostBtn.disabled = true;
+        clearBanner();
+        try {
+            const resp = await fetch(`${REST_BASE}/load`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-WP-Nonce': NONCE,
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ id: query }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.message || 'Failed to load post');
+
+            resetComposer();
+            state.editingId = Number(data.id);
+            editBarLabel.innerHTML = `Editing post <strong>#${data.id}</strong>${data.title ? ` (“${esc(data.title)}”)` : ''}`;
+            editBar.classList.add('show');
+            publishBtn.textContent = 'Update';
+
+            editor.innerHTML = data.html || '';
+            slugInput.value = data.slug || '';
+            slugManual = Boolean(data.slug);
+            tagsInput.value = data.tags || '';
+            dateInput.value = data.date || '';
+
+            const catSet = new Set((data.categories || []).map(Number));
+            document.querySelectorAll('.cat-chip input').forEach((input) => {
+                input.checked = catSet.has(Number(input.value));
+                input.closest('.cat-chip').classList.toggle('selected', input.checked);
+            });
+
+            state.images = Array.isArray(data.images) ? data.images.map((im) => ({
+                id: Number(im.id || 0),
+                url: String(im.url || ''),
+                alt: String(im.alt || ''),
+            })).filter((im) => im.url) : [];
+            renderMedia();
+
+            if (data.link_preview && data.link_preview.url) {
+                state.linkPreview = data.link_preview;
+                renderLinkCard();
+            }
+
+            for (const ytUrl of (data.youtube_urls || [])) {
+                fetchPreview(ytUrl);
+            }
+            for (const xUrl of (data.x_urls || [])) {
+                fetchPreview(xUrl);
+            }
+
+            updateCharCount();
+            editor.focus();
+        } catch (err) {
+            showBanner('err', esc(err.message));
+        } finally {
+            loadPostBtn.disabled = false;
+        }
+    }
+
+    loadPostBtn.addEventListener('click', () => {
+        const input = prompt('Enter post ID, slug, or post URL to load:');
+        if (input && input.trim()) {
+            loadPostForEdit(input.trim());
+        }
+    });
+
+    cancelEditBtn.addEventListener('click', () => {
+        clearBanner();
+        resetComposer();
+    });
 
     const URL_RE = /\bhttps?:\/\/[^\s<>"'\)\]]+/gi;
 
@@ -2303,6 +2707,7 @@ body {
                 },
                 credentials: 'same-origin',
                 body: JSON.stringify({
+                    post_id: state.editingId || 0,
                     html,
                     youtube_urls: youtubeUrls,
                     x_urls: xUrls,
@@ -2318,29 +2723,10 @@ body {
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.message || 'Publish failed');
 
-            showBanner('ok', `Published! <a href="${esc(data.url)}" target="_blank">View post</a> · <a href="${esc(data.edit_url)}" target="_blank">Edit in WP</a>`);
+            const verb = data.updated ? `Updated #${data.id}!` : `Published #${data.id}!`;
+            showBanner('ok', `${verb} <a href="${esc(data.url)}" target="_blank">View post</a> · <a href="${esc(data.edit_url)}" target="_blank">Edit in WP</a>`);
 
-            // Reset composer for the next post
-            editor.innerHTML = '';
-            slugInput.value = '';
-            slugManual = false;
-            tagsInput.value = '';
-            dateInput.value = '';
-            datePicker.value = '';
-            state.images = [];
-            state.dismissedImages.clear();
-            state.youtube.clear();
-            state.dismissedYt.clear();
-            state.xPosts.clear();
-            state.dismissedX.clear();
-            state.linkPreview = null;
-            state.dismissedUrls.clear();
-            renderMedia();
-            renderYoutube();
-            renderXPosts();
-            renderLinkCard();
-            updateCharCount();
-            editor.focus();
+            resetComposer();
         } catch (err) {
             showBanner('err', esc(err.message));
         } finally {
@@ -2350,7 +2736,12 @@ body {
 
     publishBtn.addEventListener('click', () => submitPost('publish'));
 
-    editor.focus();
+    const editParam = new URLSearchParams(window.location.search).get('edit');
+    if (editParam) {
+        loadPostForEdit(editParam);
+    } else {
+        editor.focus();
+    }
 })();
 </script>
 </body>
