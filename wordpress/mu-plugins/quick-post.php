@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Quick Post Composer
- * Description: Private X/Twitter-style composer at /notes/wp-admin/compose (404 when logged out) for publishing titleless posts with rich text, images, YouTube embeds, and link preview cards.
+ * Description: Private X/Twitter-style composer at /notes/wp-admin/compose (404 when logged out) for publishing titleless posts with rich text, images, YouTube & X embeds, and link preview cards.
  */
 
 if (!defined('ABSPATH')) {
@@ -10,6 +10,16 @@ if (!defined('ABSPATH')) {
 
 const EMD_QP_SLUG = 'wp-admin/compose';
 const EMD_QP_REST_NS = 'emd-quick-post/v1';
+
+// WordPress core registers twitter.com oEmbed but not x.com; register x.com so
+// native embed blocks render X posts via X's official publish.x.com oEmbed API.
+add_action('init', function () {
+    wp_oembed_add_provider(
+        '#https?://(?:www\.|mobile\.)?x\.com/[A-Za-z0-9_]{1,15}/status(?:es)?/\d+(?:[/?].*)?$#i',
+        'https://publish.x.com/oembed',
+        true
+    );
+});
 
 /**
  * Helper: extract plain-text snippet from a post's content (used for <title>
@@ -78,6 +88,36 @@ function emd_qp_youtube_id($url) {
         if (preg_match('#^/(?:shorts|embed|live|v)/([A-Za-z0-9_-]{11})(?:[/?]|$)#', $path, $m)) {
             return $m[1];
         }
+    }
+    return null;
+}
+
+/**
+ * Helper: parse an X/Twitter status URL into a canonical x.com URL + metadata.
+ */
+function emd_qp_x_status($url) {
+    $parts = wp_parse_url($url);
+    if (!$parts || empty($parts['host'])) {
+        return null;
+    }
+    $host = strtolower(preg_replace('/^(?:www\.|mobile\.)/', '', $parts['host']));
+    if ($host !== 'x.com' && $host !== 'twitter.com') {
+        return null;
+    }
+    $path = $parts['path'] ?? '';
+    if (preg_match('#^/([A-Za-z0-9_]{1,15})/status(?:es)?/(\d+)(?:[/?]|$)#i', $path, $m)) {
+        return [
+            'id' => $m[2],
+            'handle' => $m[1],
+            'url' => 'https://x.com/' . $m[1] . '/status/' . $m[2],
+        ];
+    }
+    if (preg_match('#^/i/web/status/(\d+)(?:[/?]|$)#i', $path, $m)) {
+        return [
+            'id' => $m[1],
+            'handle' => '',
+            'url' => 'https://x.com/i/web/status/' . $m[1],
+        ];
     }
     return null;
 }
@@ -188,7 +228,7 @@ function emd_qp_linkify_html($html) {
 /**
  * Helper: convert sanitized composer HTML + attachments + embeds into WordPress Gutenberg blocks.
  */
-function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_preview = null) {
+function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_preview = null, $x_urls = []) {
     $allowed = [
         'p' => [],
         'div' => [],
@@ -226,6 +266,14 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
             $explicit_yt_by_id[$vid] = 'https://www.youtube.com/watch?v=' . $vid;
         }
     }
+    $embedded_x_ids = [];
+    $explicit_x_by_id = [];
+    foreach ((array) $x_urls as $x_url) {
+        $xs = emd_qp_x_status((string) $x_url);
+        if ($xs) {
+            $explicit_x_by_id[$xs['id']] = $xs['url'];
+        }
+    }
 
     if ($clean !== '' && class_exists('DOMDocument')) {
         $prev = libxml_use_internal_errors(true);
@@ -237,7 +285,7 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
         $root = $dom->getElementById('emd-root');
         if ($root) {
             $inline_buf = '';
-            $flush_inline = function () use (&$inline_buf, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id) {
+            $flush_inline = function () use (&$inline_buf, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id) {
                 $trimmed = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $inline_buf));
                 $inline_buf = '';
                 if ($trimmed === '') {
@@ -256,6 +304,14 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                         if (!isset($embedded_yt_ids[$vid])) {
                             $embedded_yt_ids[$vid] = true;
                             $blocks[] = emd_qp_youtube_block($explicit_yt_by_id[$vid]);
+                        }
+                        continue;
+                    }
+                    $xs = emd_qp_x_status($plain);
+                    if ($xs && isset($explicit_x_by_id[$xs['id']])) {
+                        if (!isset($embedded_x_ids[$xs['id']])) {
+                            $embedded_x_ids[$xs['id']] = true;
+                            $blocks[] = emd_qp_x_block($explicit_x_by_id[$xs['id']]);
                         }
                         continue;
                     }
@@ -289,6 +345,14 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                         if (!isset($embedded_yt_ids[$vid])) {
                             $embedded_yt_ids[$vid] = true;
                             $blocks[] = emd_qp_youtube_block($explicit_yt_by_id[$vid]);
+                        }
+                        continue;
+                    }
+                    $xs = emd_qp_x_status($plain);
+                    if ($xs && isset($explicit_x_by_id[$xs['id']])) {
+                        if (!isset($embedded_x_ids[$xs['id']])) {
+                            $embedded_x_ids[$xs['id']] = true;
+                            $blocks[] = emd_qp_x_block($explicit_x_by_id[$xs['id']]);
                         }
                         continue;
                     }
@@ -336,11 +400,17 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
         $blocks[] = "<!-- wp:paragraph -->\n<p>" . emd_qp_linkify_html($clean) . "</p>\n<!-- /wp:paragraph -->";
     }
 
-    // Append any explicit YouTube embeds that weren't already placed inline.
+    // Append any explicit YouTube or X embeds that weren't already placed inline.
     foreach ($explicit_yt_by_id as $vid => $canonical_yt) {
         if (!isset($embedded_yt_ids[$vid])) {
             $embedded_yt_ids[$vid] = true;
             $blocks[] = emd_qp_youtube_block($canonical_yt);
+        }
+    }
+    foreach ($explicit_x_by_id as $xid => $canonical_x) {
+        if (!isset($embedded_x_ids[$xid])) {
+            $embedded_x_ids[$xid] = true;
+            $blocks[] = emd_qp_x_block($canonical_x);
         }
     }
 
@@ -392,6 +462,22 @@ function emd_qp_youtube_block($url) {
 
     return "<!-- wp:embed {$attrs} -->\n"
         . "<figure class=\"wp-block-embed is-type-video is-provider-youtube wp-block-embed-youtube wp-embed-aspect-16-9 wp-has-aspect-ratio\"><div class=\"wp-block-embed__wrapper\">\n"
+        . esc_url($safe) . "\n"
+        . "</div></figure>\n"
+        . "<!-- /wp:embed -->";
+}
+
+function emd_qp_x_block($url) {
+    $safe = esc_url_raw($url);
+    $attrs = wp_json_encode([
+        'url' => $safe,
+        'type' => 'rich',
+        'providerNameSlug' => 'twitter',
+        'responsive' => true,
+    ], JSON_UNESCAPED_SLASHES);
+
+    return "<!-- wp:embed {$attrs} -->\n"
+        . "<figure class=\"wp-block-embed is-type-rich is-provider-twitter wp-block-embed-twitter\"><div class=\"wp-block-embed__wrapper\">\n"
         . esc_url($safe) . "\n"
         . "</div></figure>\n"
         . "<!-- /wp:embed -->";
@@ -599,6 +685,35 @@ add_action('rest_api_init', function () {
                 ]);
             }
 
+            $x_post = emd_qp_x_status($url);
+            if ($x_post) {
+                $oembed = wp_safe_remote_get(
+                    'https://publish.x.com/oembed?url=' . rawurlencode($x_post['url']) . '&omit_script=true',
+                    ['timeout' => 5]
+                );
+                $author = $x_post['handle'] ? '@' . $x_post['handle'] : 'X post';
+                $text = '';
+                if (!is_wp_error($oembed) && wp_remote_retrieve_response_code($oembed) === 200) {
+                    $data = json_decode(wp_remote_retrieve_body($oembed), true);
+                    if (is_array($data)) {
+                        if (!empty($data['author_name'])) {
+                            $author = $data['author_name'] . ($x_post['handle'] ? ' (@' . $x_post['handle'] . ')' : '');
+                        }
+                        if (!empty($data['html']) && preg_match('#<p\b[^>]*>(.*?)</p>#is', (string) $data['html'], $pm)) {
+                            $text = trim(html_entity_decode(wp_strip_all_tags($pm[1]), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                        }
+                    }
+                }
+                return rest_ensure_response([
+                    'type' => 'x',
+                    'status_id' => $x_post['id'],
+                    'url' => $x_post['url'],
+                    'author' => $author,
+                    'text' => $text,
+                    'domain' => 'x.com',
+                ]);
+            }
+
             $resp = wp_safe_remote_get($url, [
                 'timeout' => 6,
                 'redirection' => 3,
@@ -680,6 +795,7 @@ add_action('rest_api_init', function () {
         'callback' => function (WP_REST_Request $req) {
             $html = (string) ($req->get_param('html') ?? '');
             $youtube_urls = (array) ($req->get_param('youtube_urls') ?? []);
+            $x_urls = (array) ($req->get_param('x_urls') ?? []);
             $images = (array) ($req->get_param('images') ?? []);
             $link_preview = $req->get_param('link_preview');
             $status = $req->get_param('status') === 'draft' ? 'draft' : 'publish';
@@ -691,7 +807,7 @@ add_action('rest_api_init', function () {
                 return $parsed_date;
             }
 
-            $blocks = emd_qp_build_blocks($html, $youtube_urls, $images, is_array($link_preview) ? $link_preview : null);
+            $blocks = emd_qp_build_blocks($html, $youtube_urls, $images, is_array($link_preview) ? $link_preview : null, $x_urls);
             if (trim($blocks) === '') {
                 return new WP_Error('empty_post', 'Write something or attach media before posting.', ['status' => 400]);
             }
@@ -1016,6 +1132,10 @@ body {
     padding: 0.08rem 0.4rem;
     border-radius: 4px;
 }
+.preview-card__badge--x {
+    background: #0f1419;
+    border: 1px solid var(--border);
+}
 .preview-card__title {
     font-weight: 600;
     font-size: 0.95rem;
@@ -1217,6 +1337,7 @@ body {
                 <div class="previews" id="previews">
                     <div class="media-grid" id="mediaGrid" style="display:none;"></div>
                     <div id="youtubeList"></div>
+                    <div id="xList"></div>
                     <div id="linkCardSlot"></div>
                 </div>
             </div>
@@ -1263,7 +1384,7 @@ body {
     </div>
 
     <div class="banner" id="banner"></div>
-    <p class="hint">⌘+Enter to publish · Paste or drag images directly · YouTube &amp; web links auto-preview</p>
+    <p class="hint">⌘+Enter to publish · Paste or drag images directly · YouTube, X &amp; web links auto-preview</p>
 </div>
 
 <script>
@@ -1275,6 +1396,7 @@ body {
     const card = document.getElementById('composerCard');
     const mediaGrid = document.getElementById('mediaGrid');
     const youtubeList = document.getElementById('youtubeList');
+    const xList = document.getElementById('xList');
     const linkCardSlot = document.getElementById('linkCardSlot');
     const charCount = document.getElementById('charCount');
     const publishBtn = document.getElementById('publishBtn');
@@ -1313,6 +1435,8 @@ body {
         images: [],          // [{ id, url, alt }]
         youtube: new Map(),  // videoId -> preview object
         dismissedYt: new Set(),
+        xPosts: new Map(),   // statusId -> preview object
+        dismissedX: new Set(),
         linkPreview: null,
         dismissedUrls: new Set(),
         pendingUrls: new Set(),
@@ -1355,6 +1479,17 @@ body {
                 const m = u.pathname.match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?:\/|$)/);
                 return m ? m[1] : null;
             }
+        } catch {}
+        return null;
+    }
+
+    function extractXStatusId(url) {
+        try {
+            const u = new URL(url);
+            const host = u.hostname.replace(/^(?:www\.|mobile\.)/, '').toLowerCase();
+            if (host !== 'x.com' && host !== 'twitter.com') return null;
+            const m = u.pathname.match(/^\/(?:[A-Za-z0-9_]{1,15}|i\/web)\/status(?:es)?\/(\d+)(?:\/|$)/i);
+            return m ? m[1] : null;
         } catch {}
         return null;
     }
@@ -1574,18 +1709,23 @@ body {
     async function scanUrls() {
         const urls = collectUrls();
 
-        // Detect YouTube links first
+        // Detect YouTube & X links first
         for (const url of urls) {
             const ytId = extractYoutubeId(url);
             if (ytId && !state.youtube.has(ytId) && !state.dismissedYt.has(ytId) && !state.pendingUrls.has(url)) {
                 fetchPreview(url);
+                continue;
+            }
+            const xId = extractXStatusId(url);
+            if (xId && !state.xPosts.has(xId) && !state.dismissedX.has(xId) && !state.pendingUrls.has(url)) {
+                fetchPreview(url);
             }
         }
 
-        // Detect first non-YouTube web link for a preview card (if we don't have one yet)
+        // Detect first non-YouTube/non-X web link for a preview card (if we don't have one yet)
         if (!state.linkPreview) {
             for (const url of urls) {
-                if (extractYoutubeId(url)) continue;
+                if (extractYoutubeId(url) || extractXStatusId(url)) continue;
                 if (state.dismissedUrls.has(url) || state.pendingUrls.has(url)) continue;
                 fetchPreview(url);
                 break;
@@ -1611,6 +1751,11 @@ body {
                 if (!state.dismissedYt.has(data.video_id)) {
                     state.youtube.set(data.video_id, data);
                     renderYoutube();
+                }
+            } else if (data.type === 'x' && data.status_id) {
+                if (!state.dismissedX.has(data.status_id)) {
+                    state.xPosts.set(data.status_id, data);
+                    renderXPosts();
                 }
             } else if (data.type === 'link' && (data.title || data.image || data.description)) {
                 if (!state.linkPreview && !state.dismissedUrls.has(url)) {
@@ -1650,6 +1795,30 @@ body {
         });
     }
 
+    function renderXPosts() {
+        if (state.xPosts.size === 0) {
+            xList.innerHTML = '';
+            return;
+        }
+        xList.innerHTML = Array.from(state.xPosts.values()).map((xp) => `
+            <div class="preview-card" style="margin-bottom:0.5rem;">
+                <button type="button" class="dismiss-btn" data-remove-x="${esc(xp.status_id)}" title="Don't embed X post">&times;</button>
+                <div class="preview-card__body">
+                    <div class="preview-card__domain"><span class="preview-card__badge preview-card__badge--x">𝕏</span> ${esc(xp.author)}</div>
+                    ${xp.text ? `<div class="preview-card__title" style="font-weight:400;">${esc(xp.text)}</div>` : `<div class="preview-card__desc">${esc(xp.url)}</div>`}
+                </div>
+            </div>
+        `).join('');
+        xList.querySelectorAll('[data-remove-x]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const id = btn.dataset.removeX;
+                state.xPosts.delete(id);
+                state.dismissedX.add(id);
+                renderXPosts();
+            });
+        });
+    }
+
     function renderLinkCard() {
         const lp = state.linkPreview;
         if (!lp) {
@@ -1679,7 +1848,8 @@ body {
         if (state.uploading > 0) return;
         const html = editor.innerHTML.trim();
         const youtubeUrls = Array.from(state.youtube.values()).map((y) => y.url);
-        if (!html && state.images.length === 0 && youtubeUrls.length === 0 && !state.linkPreview) {
+        const xUrls = Array.from(state.xPosts.values()).map((x) => x.url);
+        if (!html && state.images.length === 0 && youtubeUrls.length === 0 && xUrls.length === 0 && !state.linkPreview) {
             showBanner('err', 'Write something or attach media first.');
             return;
         }
@@ -1702,6 +1872,7 @@ body {
                 body: JSON.stringify({
                     html,
                     youtube_urls: youtubeUrls,
+                    x_urls: xUrls,
                     images: state.images,
                     link_preview: state.linkPreview,
                     categories,
@@ -1724,10 +1895,13 @@ body {
             state.images = [];
             state.youtube.clear();
             state.dismissedYt.clear();
+            state.xPosts.clear();
+            state.dismissedX.clear();
             state.linkPreview = null;
             state.dismissedUrls.clear();
             renderMedia();
             renderYoutube();
+            renderXPosts();
             renderLinkCard();
             updateCharCount();
             editor.focus();
