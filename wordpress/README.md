@@ -86,15 +86,15 @@ No rewrite flush or activation needed. To remove it, delete the file.
 ## mu-plugins/notes-list.php
 
 Replaces the `/notes/` post list (home, archives, search) with a clean,
-consistent layout across titled essays and titleless quick-posts:
+consistent layout across titled essays and titleless quick-posts, aligns the
+site header with the posts, and adds automatic system dark mode:
 
-- Non-wrapping right-aligned dates (long titles wrap cleanly without squeezing
-  the date onto two lines).
-- Automatic ~200-character excerpts under titled posts, and ~240-character
-  excerpts with a `Read more →` link + clickable date permalink for titleless
-  posts.
-- Consistent spacing, hairline dividers, and mobile stacking without touching
-  the WordPress Site Editor database.
+- Aligns the header (`Emrah's Notes`, larger typography), post list, and footer
+  to the same `820px` wide container on desktop.
+- Non-wrapping right-aligned dates for titled posts, and a clickable
+  date+time header (`December 30, 2026 · 3:32 PM`) above titleless posts.
+- Automatic excerpts on all posts (`Read more →` when truncated on titleless
+  posts) and system dark mode via `prefers-color-scheme: dark`.
 
 ### Install
 

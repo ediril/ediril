@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Notes List Layout
- * Description: Clean, consistent post list on /notes/ (home, archives, search) with non-wrapping dates, excerpts for all posts, and cohesive styling for titleless quick-posts.
+ * Description: Clean, consistent post list on /notes/ (home, archives, search) with aligned header, non-wrapping dates, excerpts for all posts, datetime on titleless posts, and automatic system dark mode.
  */
 
 if (!defined('ABSPATH')) {
@@ -87,14 +87,15 @@ function emd_notes_list_render($content) {
                 . $excerpt_html
                 . '</li>';
         } else {
+            $datetime_display = get_the_date('F j, Y · g:i A', $post_id);
             $more = $truncated
                 ? ' <a class="emd-note-more" href="' . esc_url($permalink) . '">Read more &rarr;</a>'
                 : '';
             $rows[] = '<li class="emd-note-row emd-note-row--micro post-' . $post_id . '">'
-                . '<div class="emd-note-header emd-note-header--micro">'
-                . '<p class="emd-note-excerpt emd-note-excerpt--micro">' . esc_html($excerpt) . $more . '</p>'
-                . '<a class="emd-note-date-link" href="' . esc_url($permalink) . '"><time class="emd-note-date" datetime="' . esc_attr($date_iso) . '">' . esc_html($date_display) . '</time></a>'
+                . '<div class="emd-note-micro-meta">'
+                . '<a class="emd-note-date-link" href="' . esc_url($permalink) . '"><time class="emd-note-date" datetime="' . esc_attr($date_iso) . '">' . esc_html($datetime_display) . '</time></a>'
                 . '</div>'
+                . '<p class="emd-note-excerpt emd-note-excerpt--micro">' . esc_html($excerpt) . $more . '</p>'
                 . '</li>';
         }
     }
@@ -113,21 +114,32 @@ add_filter('render_block_core/post-template', function ($content) {
     return emd_notes_list_render($content);
 }, 20);
 
+// Print late (priority 100) so container width, header typography, and dark mode
+// CSS variables cleanly override WordPress global-styles-inline-css.
 add_action('wp_head', function () {
-    if (is_singular()) {
-        return;
-    }
     ?>
 <style id="emd-notes-list-css">
+:root {
+    color-scheme: light dark;
+}
+body {
+    --wp--style--global--wide-size: 820px;
+}
+header.wp-block-template-part .wp-block-site-title {
+    font-size: clamp(1.5rem, 1.35rem + 0.8vw, 2rem) !important;
+    font-weight: 700;
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+}
 .emd-notes-list {
     list-style: none;
     margin: 1.5rem auto 2rem;
     padding: 0;
-    max-width: 820px;
+    max-width: var(--wp--style--global--wide-size, 820px);
 }
 .emd-note-row {
     padding: 1.25rem 0;
-    border-bottom: 1px solid rgba(128, 128, 128, 0.16);
+    border-bottom: 1px solid rgba(128, 128, 128, 0.18);
 }
 .emd-note-row:last-child {
     border-bottom: none;
@@ -164,10 +176,13 @@ add_action('wp_head', function () {
 }
 .emd-note-date-link {
     text-decoration: none;
-    flex-shrink: 0;
+    display: inline-block;
 }
 .emd-note-date-link:hover .emd-note-date {
     text-decoration: underline;
+}
+.emd-note-micro-meta {
+    margin-bottom: 0.4rem;
 }
 .emd-note-excerpt {
     margin: 0.45rem 0 0;
@@ -175,15 +190,10 @@ add_action('wp_head', function () {
     font-size: 0.95rem;
     line-height: 1.55;
     color: var(--wp--preset--color--contrast-2, #555);
-    max-width: 65ch;
-}
-.emd-note-header--micro {
-    align-items: flex-start;
+    max-width: 68ch;
 }
 .emd-note-excerpt--micro {
     margin: 0;
-    flex: 1 1 auto;
-    min-width: 0;
     color: var(--wp--preset--color--contrast, inherit);
     border-left: 2px solid rgba(128, 128, 128, 0.35);
     padding-left: 0.9rem;
@@ -203,11 +213,47 @@ add_action('wp_head', function () {
         flex-direction: column;
         gap: 0.25rem;
     }
-    .emd-note-header--micro {
-        flex-direction: column-reverse;
-        gap: 0.35rem;
+}
+@media (prefers-color-scheme: dark) {
+    :root,
+    body {
+        --wp--preset--color--base: #111315;
+        --wp--preset--color--base-2: #1a1d21;
+        --wp--preset--color--contrast: #e8eaed;
+        --wp--preset--color--contrast-2: #9aa0a6;
+        --wp--preset--color--contrast-3: #33383f;
+    }
+    html,
+    body {
+        background-color: var(--wp--preset--color--base);
+        color: var(--wp--preset--color--contrast);
+    }
+    .wp-block-navigation__responsive-container.is-menu-open {
+        background-color: var(--wp--preset--color--base) !important;
+        color: var(--wp--preset--color--contrast) !important;
+    }
+    input,
+    textarea,
+    select {
+        background-color: var(--wp--preset--color--base-2);
+        color: var(--wp--preset--color--contrast);
+        border-color: var(--wp--preset--color--contrast-3);
+    }
+    .wp-block-code,
+    pre {
+        background-color: var(--wp--preset--color--base-2);
+        border-color: var(--wp--preset--color--contrast-3);
+    }
+    .wp-block-quote {
+        border-color: var(--wp--preset--color--contrast-3);
+    }
+    .emd-note-row {
+        border-bottom-color: rgba(255, 255, 255, 0.1);
+    }
+    .emd-note-excerpt--micro {
+        border-left-color: rgba(255, 255, 255, 0.25);
     }
 }
 </style>
     <?php
-});
+}, 100);
