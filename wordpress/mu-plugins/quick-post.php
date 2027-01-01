@@ -1,0 +1,1574 @@
+<?php
+/**
+ * Plugin Name: Quick Post Composer
+ * Description: Private X/Twitter-style composer at /notes/compose (404 when logged out) for publishing titleless posts with rich text, images, YouTube embeds, and link preview cards.
+ */
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+const EMD_QP_SLUG = 'compose';
+const EMD_QP_REST_NS = 'emd-quick-post/v1';
+
+/**
+ * Helper: extract plain-text snippet from a post's content (used for <title>
+ * and listing rows when a post has no title).
+ */
+function emd_qp_text_snippet($post, $max_chars = 80) {
+    $post = get_post($post);
+    if (!$post) {
+        return '';
+    }
+    $text = wp_strip_all_tags(strip_shortcodes((string) $post->post_content));
+    // Remove bare URLs when other text exists so titles read naturally.
+    $without_urls = trim(preg_replace('#https?://\S+#i', '', $text));
+    $clean = preg_replace('/\s+/u', ' ', $without_urls !== '' ? $without_urls : $text);
+    $clean = trim(html_entity_decode($clean, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+    if ($clean === '') {
+        if (stripos($post->post_content, 'youtube') !== false) {
+            return 'Video note';
+        }
+        if (stripos($post->post_content, '<img') !== false) {
+            return 'Photo note';
+        }
+        return 'Note';
+    }
+    if (function_exists('mb_strlen') && mb_strlen($clean, 'UTF-8') > $max_chars) {
+        $cut = mb_substr($clean, 0, $max_chars, 'UTF-8');
+        $last_space = mb_strrpos($cut, ' ', 0, 'UTF-8');
+        if ($last_space !== false && $last_space > $max_chars * 0.5) {
+            $cut = mb_substr($cut, 0, $last_space, 'UTF-8');
+        }
+        return rtrim($cut, " \t\n\r\0\x0B.,;:") . '…';
+    }
+    if (strlen($clean) > $max_chars) {
+        $cut = substr($clean, 0, $max_chars);
+        $last_space = strrpos($cut, ' ');
+        if ($last_space !== false && $last_space > $max_chars * 0.5) {
+            $cut = substr($cut, 0, $last_space);
+        }
+        return rtrim($cut, " \t\n\r\0\x0B.,;:") . '…';
+    }
+    return $clean;
+}
+
+/**
+ * Helper: extract YouTube video ID from common YouTube URL formats.
+ */
+function emd_qp_youtube_id($url) {
+    $parts = wp_parse_url($url);
+    if (!$parts || empty($parts['host'])) {
+        return null;
+    }
+    $host = strtolower(preg_replace('/^www\./', '', $parts['host']));
+    $path = $parts['path'] ?? '';
+
+    if ($host === 'youtu.be') {
+        if (preg_match('#^/([A-Za-z0-9_-]{11})(?:[/?]|$)#', $path, $m)) {
+            return $m[1];
+        }
+    } elseif (in_array($host, ['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'], true)) {
+        if (!empty($parts['query'])) {
+            parse_str($parts['query'], $q);
+            if (!empty($q['v']) && preg_match('/^[A-Za-z0-9_-]{11}$/', (string) $q['v'])) {
+                return $q['v'];
+            }
+        }
+        if (preg_match('#^/(?:shorts|embed|live|v)/([A-Za-z0-9_-]{11})(?:[/?]|$)#', $path, $m)) {
+            return $m[1];
+        }
+    }
+    return null;
+}
+
+/**
+ * Helper: resolve a potentially relative URL (such as og:image) against a base URL.
+ */
+function emd_qp_resolve_url($maybe_relative, $base_url) {
+    $maybe_relative = trim((string) $maybe_relative);
+    if ($maybe_relative === '') {
+        return '';
+    }
+    if (preg_match('#^https?://#i', $maybe_relative)) {
+        return $maybe_relative;
+    }
+    $base = wp_parse_url($base_url);
+    if (!$base || empty($base['scheme']) || empty($base['host'])) {
+        return '';
+    }
+    $port = !empty($base['port']) ? ':' . $base['port'] : '';
+    if (str_starts_with($maybe_relative, '//')) {
+        return $base['scheme'] . ':' . $maybe_relative;
+    }
+    if (str_starts_with($maybe_relative, '/')) {
+        return $base['scheme'] . '://' . $base['host'] . $port . $maybe_relative;
+    }
+    $dir = preg_replace('#/[^/]*$#', '/', $base['path'] ?? '/');
+    return $base['scheme'] . '://' . $base['host'] . $port . $dir . $maybe_relative;
+}
+
+/**
+ * Helper: parse Open Graph / Twitter Card / HTML metadata from an HTML string.
+ */
+function emd_qp_parse_html_meta($html, $page_url) {
+    $meta = [
+        'title' => '',
+        'description' => '',
+        'image' => '',
+        'site_name' => '',
+    ];
+
+    $head = $html;
+    if (preg_match('#<head\b[^>]*>(.*?)</head>#is', $html, $hm)) {
+        $head = $hm[1];
+    } elseif (strlen($html) > 65536) {
+        $head = substr($html, 0, 65536);
+    }
+
+    $tags = [];
+    if (preg_match_all('#<meta\b[^>]+>#i', $head, $matches)) {
+        foreach ($matches[0] as $tag) {
+            $key = '';
+            $content = '';
+            if (preg_match('/\b(?:property|name)\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>]+))/i', $tag, $km)) {
+                $key = strtolower(trim($km[1] !== '' ? $km[1] : ($km[2] !== '' ? $km[2] : $km[3])));
+            }
+            if (preg_match('/\bcontent\s*=\s*(?:"([^"]*)"|\'([^\']*)\')/is', $tag, $cm)) {
+                $content = trim($cm[1] !== '' ? $cm[1] : $cm[2]);
+            }
+            if ($key !== '' && $content !== '' && !isset($tags[$key])) {
+                $tags[$key] = html_entity_decode($content, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+            }
+        }
+    }
+
+    $meta['title'] = $tags['og:title'] ?? $tags['twitter:title'] ?? '';
+    if ($meta['title'] === '' && preg_match('#<title\b[^>]*>(.*?)</title>#is', $head, $tm)) {
+        $meta['title'] = trim(html_entity_decode(wp_strip_all_tags($tm[1]), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+    }
+
+    $meta['description'] = $tags['og:description'] ?? $tags['twitter:description'] ?? $tags['description'] ?? '';
+    $raw_image = $tags['og:image:secure_url'] ?? $tags['og:image'] ?? $tags['twitter:image'] ?? $tags['twitter:image:src'] ?? '';
+    $meta['image'] = emd_qp_resolve_url($raw_image, $page_url);
+    $meta['site_name'] = $tags['og:site_name'] ?? '';
+
+    return $meta;
+}
+
+/**
+ * Helper: linkify bare http(s) URLs in HTML without touching existing anchors/tags.
+ */
+function emd_qp_linkify_html($html) {
+    $parts = preg_split('#(<a\b[^>]*>.*?</a>|<[^>]+>)#is', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+    if (!is_array($parts)) {
+        return $html;
+    }
+    foreach ($parts as $i => $part) {
+        if ($i % 2 === 1) {
+            continue;
+        }
+        $parts[$i] = preg_replace_callback(
+            '#\b(https?://[^\s<>"\'\)\]]+)#i',
+            function ($m) {
+                $url = $m[1];
+                $trail = '';
+                while ($url !== '' && preg_match('/[.,!?;:]$/', $url)) {
+                    $trail = substr($url, -1) . $trail;
+                    $url = substr($url, 0, -1);
+                }
+                return '<a href="' . esc_url($url) . '" target="_blank" rel="noopener noreferrer">' . esc_html($url) . '</a>' . $trail;
+            },
+            $part
+        );
+    }
+    return implode('', $parts);
+}
+
+/**
+ * Helper: convert sanitized composer HTML + attachments + embeds into WordPress Gutenberg blocks.
+ */
+function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_preview = null) {
+    $allowed = [
+        'p' => [],
+        'div' => [],
+        'br' => [],
+        'strong' => [],
+        'b' => [],
+        'em' => [],
+        'i' => [],
+        's' => [],
+        'del' => [],
+        'code' => [],
+        'blockquote' => [],
+        'ul' => [],
+        'ol' => [],
+        'li' => [],
+        'a' => [
+            'href' => true,
+            'target' => true,
+            'rel' => true,
+        ],
+    ];
+
+    $clean = trim(wp_kses((string) $raw_html, $allowed));
+    // Normalize <b>/<i> to semantic tags.
+    $clean = preg_replace('#<(/?)b\b#i', '<$1strong', $clean);
+    $clean = preg_replace('#<(/?)i\b#i', '<$1em', $clean);
+
+    // Ensure top-level text and divs become clean paragraphs/blocks via DOMDocument.
+    $blocks = [];
+    $embedded_yt_ids = [];
+    $explicit_yt_by_id = [];
+    foreach ((array) $youtube_urls as $yt_url) {
+        $vid = emd_qp_youtube_id((string) $yt_url);
+        if ($vid) {
+            $explicit_yt_by_id[$vid] = 'https://www.youtube.com/watch?v=' . $vid;
+        }
+    }
+
+    if ($clean !== '' && class_exists('DOMDocument')) {
+        $prev = libxml_use_internal_errors(true);
+        $dom = new DOMDocument('1.0', 'UTF-8');
+        $dom->loadHTML('<?xml encoding="UTF-8"><div id="emd-root">' . $clean . '</div>', LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prev);
+
+        $root = $dom->getElementById('emd-root');
+        if ($root) {
+            $inline_buf = '';
+            $flush_inline = function () use (&$inline_buf, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id) {
+                $trimmed = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $inline_buf));
+                $inline_buf = '';
+                if ($trimmed === '') {
+                    return;
+                }
+                // Split on double <br> into separate paragraphs.
+                $chunks = preg_split('#(?:<br\s*/?>\s*){2,}#i', $trimmed);
+                foreach ($chunks as $chunk) {
+                    $chunk = trim($chunk);
+                    if ($chunk === '') {
+                        continue;
+                    }
+                    $plain = trim(wp_strip_all_tags($chunk));
+                    $vid = emd_qp_youtube_id($plain);
+                    if ($vid && isset($explicit_yt_by_id[$vid])) {
+                        if (!isset($embedded_yt_ids[$vid])) {
+                            $embedded_yt_ids[$vid] = true;
+                            $blocks[] = emd_qp_youtube_block($explicit_yt_by_id[$vid]);
+                        }
+                        continue;
+                    }
+                    $chunk = emd_qp_linkify_html($chunk);
+                    $blocks[] = "<!-- wp:paragraph -->\n<p>" . $chunk . "</p>\n<!-- /wp:paragraph -->";
+                }
+            };
+
+            foreach ($root->childNodes as $node) {
+                if ($node->nodeType === XML_TEXT_NODE) {
+                    $inline_buf .= esc_html($node->nodeValue);
+                    continue;
+                }
+                if ($node->nodeType !== XML_ELEMENT_NODE) {
+                    continue;
+                }
+                $tag = strtolower($node->nodeName);
+                if (in_array($tag, ['p', 'div'], true)) {
+                    $flush_inline();
+                    $inner = '';
+                    foreach ($node->childNodes as $child) {
+                        $inner .= $dom->saveHTML($child);
+                    }
+                    $inner = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $inner));
+                    if ($inner === '' || trim(wp_strip_all_tags($inner)) === '') {
+                        continue;
+                    }
+                    $plain = trim(wp_strip_all_tags($inner));
+                    $vid = emd_qp_youtube_id($plain);
+                    if ($vid && isset($explicit_yt_by_id[$vid])) {
+                        if (!isset($embedded_yt_ids[$vid])) {
+                            $embedded_yt_ids[$vid] = true;
+                            $blocks[] = emd_qp_youtube_block($explicit_yt_by_id[$vid]);
+                        }
+                        continue;
+                    }
+                    $inner = emd_qp_linkify_html($inner);
+                    $blocks[] = "<!-- wp:paragraph -->\n<p>" . $inner . "</p>\n<!-- /wp:paragraph -->";
+                } elseif ($tag === 'blockquote') {
+                    $flush_inline();
+                    $inner = '';
+                    foreach ($node->childNodes as $child) {
+                        $inner .= $dom->saveHTML($child);
+                    }
+                    $inner = trim(emd_qp_linkify_html($inner));
+                    if ($inner !== '') {
+                        if (!preg_match('#^<p\b#i', $inner)) {
+                            $inner = '<p>' . $inner . '</p>';
+                        }
+                        $blocks[] = "<!-- wp:quote -->\n<blockquote class=\"wp-block-quote\">" . $inner . "</blockquote>\n<!-- /wp:quote -->";
+                    }
+                } elseif ($tag === 'ul' || $tag === 'ol') {
+                    $flush_inline();
+                    $items_html = '';
+                    foreach ($node->childNodes as $li) {
+                        if ($li->nodeType === XML_ELEMENT_NODE && strtolower($li->nodeName) === 'li') {
+                            $li_inner = '';
+                            foreach ($li->childNodes as $c) {
+                                $li_inner .= $dom->saveHTML($c);
+                            }
+                            $li_inner = trim(emd_qp_linkify_html($li_inner));
+                            if ($li_inner !== '') {
+                                $items_html .= "<!-- wp:list-item -->\n<li>" . $li_inner . "</li>\n<!-- /wp:list-item -->\n";
+                            }
+                        }
+                    }
+                    if ($items_html !== '') {
+                        $ordered = $tag === 'ol' ? ' {"ordered":true}' : '';
+                        $blocks[] = "<!-- wp:list{$ordered} -->\n<{$tag} class=\"wp-block-list\">\n{$items_html}</{$tag}>\n<!-- /wp:list -->";
+                    }
+                } else {
+                    $inline_buf .= $dom->saveHTML($node);
+                }
+            }
+            $flush_inline();
+        }
+    } elseif ($clean !== '') {
+        $blocks[] = "<!-- wp:paragraph -->\n<p>" . emd_qp_linkify_html($clean) . "</p>\n<!-- /wp:paragraph -->";
+    }
+
+    // Append any explicit YouTube embeds that weren't already placed inline.
+    foreach ($explicit_yt_by_id as $vid => $canonical_yt) {
+        if (!isset($embedded_yt_ids[$vid])) {
+            $embedded_yt_ids[$vid] = true;
+            $blocks[] = emd_qp_youtube_block($canonical_yt);
+        }
+    }
+
+    // Append uploaded images (single wp:image or multi-image wp:gallery).
+    $valid_images = [];
+    foreach ((array) $images as $img) {
+        if (!is_array($img) || empty($img['url'])) {
+            continue;
+        }
+        $img_id = isset($img['id']) ? (int) $img['id'] : 0;
+        $img_url = esc_url_raw((string) $img['url']);
+        $img_alt = sanitize_text_field((string) ($img['alt'] ?? ''));
+        if ($img_url !== '') {
+            $valid_images[] = ['id' => $img_id, 'url' => $img_url, 'alt' => $img_alt];
+        }
+    }
+    if (count($valid_images) === 1) {
+        $blocks[] = emd_qp_image_block($valid_images[0]);
+    } elseif (count($valid_images) > 1) {
+        $inner_imgs = [];
+        foreach ($valid_images as $img) {
+            $inner_imgs[] = emd_qp_image_block($img);
+        }
+        $blocks[] = "<!-- wp:gallery {\"linkTo\":\"none\"} -->\n<figure class=\"wp-block-gallery has-nested-images columns-default is-cropped\">\n"
+            . implode("\n\n", $inner_imgs)
+            . "\n</figure>\n<!-- /wp:gallery -->";
+    }
+
+    // Append link preview card if kept.
+    if (is_array($link_preview) && !empty($link_preview['url'])) {
+        $card_html = emd_qp_link_card_html($link_preview);
+        if ($card_html !== '') {
+            $blocks[] = "<!-- wp:html -->\n" . $card_html . "\n<!-- /wp:html -->";
+        }
+    }
+
+    return implode("\n\n", $blocks);
+}
+
+function emd_qp_youtube_block($url) {
+    $safe = esc_url_raw($url);
+    $attrs = wp_json_encode([
+        'url' => $safe,
+        'type' => 'video',
+        'providerNameSlug' => 'youtube',
+        'responsive' => true,
+        'className' => 'wp-embed-aspect-16-9 wp-has-aspect-ratio',
+    ], JSON_UNESCAPED_SLASHES);
+
+    return "<!-- wp:embed {$attrs} -->\n"
+        . "<figure class=\"wp-block-embed is-type-video is-provider-youtube wp-block-embed-youtube wp-embed-aspect-16-9 wp-has-aspect-ratio\"><div class=\"wp-block-embed__wrapper\">\n"
+        . esc_url($safe) . "\n"
+        . "</div></figure>\n"
+        . "<!-- /wp:embed -->";
+}
+
+function emd_qp_image_block($img) {
+    $attrs = ['sizeSlug' => 'large', 'linkDestination' => 'none'];
+    $img_class = '';
+    if (!empty($img['id'])) {
+        $attrs['id'] = (int) $img['id'];
+        $img_class = ' class="wp-image-' . (int) $img['id'] . '"';
+    }
+    $json = wp_json_encode($attrs, JSON_UNESCAPED_SLASHES);
+    return "<!-- wp:image {$json} -->\n"
+        . '<figure class="wp-block-image size-large"><img src="' . esc_url($img['url']) . '" alt="' . esc_attr($img['alt']) . '"' . $img_class . '/></figure>'
+        . "\n<!-- /wp:image -->";
+}
+
+function emd_qp_link_card_html($preview) {
+    $url = esc_url_raw((string) ($preview['url'] ?? ''));
+    if ($url === '' || !preg_match('#^https?://#i', $url)) {
+        return '';
+    }
+    $title = sanitize_text_field((string) ($preview['title'] ?? ''));
+    $desc = sanitize_text_field((string) ($preview['description'] ?? ''));
+    $domain = sanitize_text_field((string) ($preview['domain'] ?? wp_parse_url($url, PHP_URL_HOST)));
+    $image = esc_url_raw((string) ($preview['image'] ?? ''));
+    if ($image !== '' && !preg_match('#^https?://#i', $image)) {
+        $image = '';
+    }
+    if ($title === '' && $desc === '' && $image === '') {
+        return '';
+    }
+
+    $html = '<a class="emd-link-card" href="' . esc_url($url) . '" target="_blank" rel="noopener noreferrer">';
+    if ($image !== '') {
+        $html .= '<span class="emd-link-card__media"><img src="' . esc_url($image) . '" alt="' . esc_attr($title ?: $domain) . '" loading="lazy" referrerpolicy="no-referrer" /></span>';
+    }
+    $html .= '<span class="emd-link-card__body">';
+    if ($domain !== '') {
+        $html .= '<span class="emd-link-card__domain">' . esc_html($domain) . '</span>';
+    }
+    if ($title !== '') {
+        $html .= '<span class="emd-link-card__title">' . esc_html($title) . '</span>';
+    }
+    if ($desc !== '') {
+        $html .= '<span class="emd-link-card__desc">' . esc_html($desc) . '</span>';
+    }
+    $html .= '</span></a>';
+    return $html;
+}
+
+/**
+ * Titleless post display improvements:
+ * 1) Give titleless single posts a sensible <title> from their content (unless subtitle.php already set one).
+ * 2) In query loops (/notes/ index, archives), render a clickable text snippet where an empty title would otherwise leave a blank row.
+ * 3) Style .emd-link-card preview cards cleanly on the front end.
+ */
+add_filter('document_title_parts', function ($parts) {
+    if (is_singular('post') && trim((string) ($parts['title'] ?? '')) === '') {
+        $parts['title'] = emd_qp_text_snippet(get_queried_object_id(), 65);
+    }
+    return $parts;
+}, 20);
+
+add_filter('render_block_core/post-title', function ($content, $block, $instance) {
+    if ($content !== '' || !isset($instance->context['queryId'], $instance->context['postId'])) {
+        return $content;
+    }
+    $post_id = (int) $instance->context['postId'];
+    if (!$post_id || trim((string) get_the_title($post_id)) !== '') {
+        return $content;
+    }
+    $snippet = emd_qp_text_snippet($post_id, 140);
+    $permalink = get_permalink($post_id);
+    if (!$permalink || $snippet === '') {
+        return $content;
+    }
+    return '<p class="wp-block-post-title emd-titleless-snippet"><a href="' . esc_url($permalink) . '">' . esc_html($snippet) . '</a></p>';
+}, 10, 3);
+
+add_action('wp_head', function () {
+    ?>
+<style id="emd-quick-post-front">
+.emd-titleless-snippet{margin:0;font-size:1.05rem;line-height:1.45;font-weight:400;}
+.emd-titleless-snippet a{text-decoration:none;}
+.emd-titleless-snippet a:hover{text-decoration:underline;}
+.emd-link-card{display:flex;flex-direction:column;border:1px solid rgba(128,128,128,.28);border-radius:14px;overflow:hidden;text-decoration:none !important;color:inherit !important;margin:1.25rem 0;transition:border-color .15s ease,background-color .15s ease;}
+.emd-link-card:hover{border-color:rgba(128,128,128,.55);background-color:rgba(128,128,128,.04);}
+.emd-link-card__media{display:block;width:100%;max-height:340px;overflow:hidden;background:rgba(128,128,128,.08);border-bottom:1px solid rgba(128,128,128,.18);}
+.emd-link-card__media img{display:block;width:100%;height:100%;max-height:340px;object-fit:cover;margin:0;}
+.emd-link-card__body{display:flex;flex-direction:column;gap:.25rem;padding:.85rem 1rem;}
+.emd-link-card__domain{font-size:.8rem;opacity:.68;}
+.emd-link-card__title{font-size:1rem;font-weight:600;line-height:1.35;}
+.emd-link-card__desc{font-size:.88rem;line-height:1.4;opacity:.8;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;}
+</style>
+    <?php
+});
+
+/**
+ * REST endpoints for the logged-in composer (preview, image upload, publish).
+ */
+add_action('rest_api_init', function () {
+    $perm = fn() => is_user_logged_in() && current_user_can('publish_posts');
+
+    register_rest_route(EMD_QP_REST_NS, '/preview', [
+        'methods' => 'POST',
+        'permission_callback' => $perm,
+        'callback' => function (WP_REST_Request $req) {
+            $url = esc_url_raw(trim((string) $req->get_param('url')));
+            if ($url === '' || !preg_match('#^https?://#i', $url)) {
+                return new WP_Error('invalid_url', 'Invalid URL.', ['status' => 400]);
+            }
+
+            $yt_id = emd_qp_youtube_id($url);
+            if ($yt_id) {
+                $canonical = 'https://www.youtube.com/watch?v=' . $yt_id;
+                $oembed = wp_safe_remote_get(
+                    'https://www.youtube.com/oembed?url=' . rawurlencode($canonical) . '&format=json',
+                    ['timeout' => 5]
+                );
+                $title = 'YouTube Video';
+                $author = '';
+                $thumb = 'https://i.ytimg.com/vi/' . $yt_id . '/hqdefault.jpg';
+                if (!is_wp_error($oembed) && wp_remote_retrieve_response_code($oembed) === 200) {
+                    $data = json_decode(wp_remote_retrieve_body($oembed), true);
+                    if (is_array($data)) {
+                        $title = (string) ($data['title'] ?? $title);
+                        $author = (string) ($data['author_name'] ?? '');
+                        $thumb = (string) ($data['thumbnail_url'] ?? $thumb);
+                    }
+                }
+                return rest_ensure_response([
+                    'type' => 'youtube',
+                    'video_id' => $yt_id,
+                    'url' => $canonical,
+                    'title' => $title,
+                    'author' => $author,
+                    'image' => $thumb,
+                    'domain' => 'youtube.com',
+                ]);
+            }
+
+            $resp = wp_safe_remote_get($url, [
+                'timeout' => 6,
+                'redirection' => 3,
+                'limit_response_size' => 524288,
+                'headers' => [
+                    'User-Agent' => 'Mozilla/5.0 (compatible; EmrahNotesPreview/1.0; +' . home_url('/') . ')',
+                    'Accept' => 'text/html,application/xhtml+xml',
+                ],
+            ]);
+            if (is_wp_error($resp)) {
+                return new WP_Error('fetch_failed', $resp->get_error_message(), ['status' => 422]);
+            }
+            $code = wp_remote_retrieve_response_code($resp);
+            if ($code < 200 || $code >= 400) {
+                return new WP_Error('fetch_status', 'Remote returned HTTP ' . $code, ['status' => 422]);
+            }
+            $ctype = strtolower((string) wp_remote_retrieve_header($resp, 'content-type'));
+            if ($ctype !== '' && !str_contains($ctype, 'text/html') && !str_contains($ctype, 'application/xhtml')) {
+                return new WP_Error('not_html', 'URL is not an HTML page.', ['status' => 422]);
+            }
+
+            $body = (string) wp_remote_retrieve_body($resp);
+            $meta = emd_qp_parse_html_meta($body, $url);
+            $host = preg_replace('/^www\./i', '', (string) wp_parse_url($url, PHP_URL_HOST));
+
+            return rest_ensure_response([
+                'type' => 'link',
+                'url' => $url,
+                'domain' => $host,
+                'title' => $meta['title'],
+                'description' => $meta['description'],
+                'image' => $meta['image'],
+                'site_name' => $meta['site_name'],
+            ]);
+        },
+    ]);
+
+    register_rest_route(EMD_QP_REST_NS, '/upload', [
+        'methods' => 'POST',
+        'permission_callback' => fn() => is_user_logged_in() && current_user_can('upload_files'),
+        'callback' => function () {
+            if (empty($_FILES['file'])) {
+                return new WP_Error('no_file', 'No file uploaded.', ['status' => 400]);
+            }
+            $allowed_mimes = [
+                'jpg|jpeg|jpe' => 'image/jpeg',
+                'png' => 'image/png',
+                'gif' => 'image/gif',
+                'webp' => 'image/webp',
+            ];
+            $check = wp_check_filetype_and_ext($_FILES['file']['tmp_name'], $_FILES['file']['name'], $allowed_mimes);
+            if (empty($check['type'])) {
+                return new WP_Error('invalid_type', 'Only JPEG, PNG, GIF, and WebP images are allowed.', ['status' => 400]);
+            }
+
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+            require_once ABSPATH . 'wp-admin/includes/image.php';
+            require_once ABSPATH . 'wp-admin/includes/media.php';
+
+            $attachment_id = media_handle_upload('file', 0, [], [
+                'test_form' => false,
+                'mimes' => $allowed_mimes,
+            ]);
+            if (is_wp_error($attachment_id)) {
+                return $attachment_id;
+            }
+            $url = wp_get_attachment_image_url($attachment_id, 'large') ?: wp_get_attachment_url($attachment_id);
+            return rest_ensure_response([
+                'id' => (int) $attachment_id,
+                'url' => $url,
+                'alt' => '',
+            ]);
+        },
+    ]);
+
+    register_rest_route(EMD_QP_REST_NS, '/publish', [
+        'methods' => 'POST',
+        'permission_callback' => $perm,
+        'callback' => function (WP_REST_Request $req) {
+            $html = (string) ($req->get_param('html') ?? '');
+            $youtube_urls = (array) ($req->get_param('youtube_urls') ?? []);
+            $images = (array) ($req->get_param('images') ?? []);
+            $link_preview = $req->get_param('link_preview');
+            $status = $req->get_param('status') === 'draft' ? 'draft' : 'publish';
+            $cat_ids = array_values(array_filter(array_map('intval', (array) ($req->get_param('categories') ?? []))));
+            $tags_raw = (string) ($req->get_param('tags') ?? '');
+            $tags = array_values(array_filter(array_map('trim', explode(',', $tags_raw))));
+
+            $blocks = emd_qp_build_blocks($html, $youtube_urls, $images, is_array($link_preview) ? $link_preview : null);
+            if (trim($blocks) === '') {
+                return new WP_Error('empty_post', 'Write something or attach media before posting.', ['status' => 400]);
+            }
+
+            // Generate a clean, short slug from the first ~6 words so permalinks stay readable while post_title stays empty.
+            $plain = trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags($html)));
+            $plain_no_urls = trim(preg_replace('#https?://\S+#i', '', $plain));
+            $words = preg_split('/\s+/u', $plain_no_urls, 7);
+            $slug_seed = implode(' ', array_slice(array_filter($words), 0, 6));
+            $post_name = sanitize_title($slug_seed);
+
+            $post_args = [
+                'post_type' => 'post',
+                'post_status' => $status,
+                'post_title' => '',
+                'post_name' => $post_name,
+                'post_content' => $blocks,
+                'post_author' => get_current_user_id(),
+            ];
+            if (!empty($cat_ids)) {
+                $post_args['post_category'] = $cat_ids;
+            }
+
+            $post_id = wp_insert_post($post_args, true);
+            if (is_wp_error($post_id)) {
+                return $post_id;
+            }
+            if (!empty($tags)) {
+                wp_set_post_tags($post_id, $tags, false);
+            }
+            update_post_meta($post_id, '_emd_quick_post', '1');
+
+            return rest_ensure_response([
+                'id' => (int) $post_id,
+                'status' => $status,
+                'url' => get_permalink($post_id),
+                'edit_url' => get_edit_post_link($post_id, 'raw'),
+            ]);
+        },
+    ]);
+});
+
+/**
+ * Intercept /notes/compose without needing rewrite rule flushes.
+ * If not logged in (or cannot publish), do nothing so WordPress returns a standard 404.
+ */
+add_action('template_redirect', function () {
+    $home_path = trim((string) wp_parse_url(home_url('/'), PHP_URL_PATH), '/');
+    $req_path = trim((string) wp_parse_url($_SERVER['REQUEST_URI'] ?? '/', PHP_URL_PATH), '/');
+    $rel_path = $home_path !== '' && str_starts_with($req_path, $home_path . '/')
+        ? substr($req_path, strlen($home_path) + 1)
+        : ($req_path === $home_path ? '' : $req_path);
+
+    if ($rel_path !== EMD_QP_SLUG) {
+        return;
+    }
+
+    if (!is_user_logged_in() || !current_user_can('publish_posts')) {
+        // Fall through silently to WordPress's standard 404.
+        return;
+    }
+
+    status_header(200);
+    nocache_headers();
+    header('X-Robots-Tag: noindex, nofollow');
+    emd_qp_render_composer();
+    exit;
+}, 1);
+
+function emd_qp_render_composer() {
+    $categories = get_categories(['hide_empty' => false, 'orderby' => 'name', 'order' => 'ASC']);
+    $default_cat_id = (int) get_option('default_category', 1);
+    $nonce = wp_create_nonce('wp_rest');
+    $rest_base = esc_url_raw(rest_url(EMD_QP_REST_NS));
+    $site_name = get_bloginfo('name');
+    $home = home_url('/');
+    $admin = admin_url('edit.php');
+    $user = wp_get_current_user();
+    $avatar = get_avatar_url($user->ID, ['size' => 80]);
+    ?>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="robots" content="noindex, nofollow">
+<title>Compose — <?php echo esc_html($site_name); ?></title>
+<style>
+:root {
+    --bg: #f7f8fa;
+    --card: #ffffff;
+    --text: #0f1419;
+    --muted: #536471;
+    --border: #e1e8ed;
+    --accent: #1d9bf0;
+    --accent-hover: #1a8cd8;
+    --chip-bg: #eff3f4;
+    --danger: #e0245e;
+    --ok-bg: #e8f5ee;
+    --ok-text: #11663a;
+    --err-bg: #fdecef;
+    --err-text: #b81446;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #000000;
+        --card: #111418;
+        --text: #e7e9ea;
+        --muted: #8b98a5;
+        --border: #2f3336;
+        --accent: #1d9bf0;
+        --accent-hover: #1a8cd8;
+        --chip-bg: #1e2329;
+        --danger: #f4212e;
+        --ok-bg: #0d2b1c;
+        --ok-text: #6ee7a8;
+        --err-bg: #2f0e18;
+        --err-text: #ff8fa8;
+    }
+}
+* { box-sizing: border-box; }
+body {
+    margin: 0;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    padding: 1.25rem 1rem 3rem;
+}
+.shell {
+    max-width: 620px;
+    margin: 0 auto;
+}
+.topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 1rem;
+    font-size: 0.9rem;
+}
+.topbar__brand {
+    font-weight: 700;
+    color: var(--text);
+    text-decoration: none;
+}
+.topbar__links {
+    display: flex;
+    gap: 1rem;
+}
+.topbar__links a {
+    color: var(--muted);
+    text-decoration: none;
+}
+.topbar__links a:hover { color: var(--text); text-decoration: underline; }
+
+.card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 1rem 1.15rem;
+    transition: border-color .15s ease;
+}
+.card.dragover {
+    border-color: var(--accent);
+    box-shadow: 0 0 0 3px rgba(29, 155, 240, .18);
+}
+
+.composer-head {
+    display: flex;
+    gap: 0.75rem;
+    align-items: flex-start;
+}
+.avatar {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+    background: var(--chip-bg);
+}
+.editor-wrap {
+    flex: 1;
+    min-width: 0;
+}
+.editor {
+    min-height: 130px;
+    font-size: 1.125rem;
+    line-height: 1.5;
+    outline: none;
+    word-wrap: break-word;
+    white-space: pre-wrap;
+}
+.editor:empty::before {
+    content: attr(data-placeholder);
+    color: var(--muted);
+    pointer-events: none;
+}
+.editor p { margin: 0 0 0.65rem; }
+.editor p:last-child { margin-bottom: 0; }
+.editor blockquote {
+    margin: 0.5rem 0;
+    padding-left: 0.85rem;
+    border-left: 3px solid var(--border);
+    color: var(--muted);
+}
+.editor code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.9em;
+    background: var(--chip-bg);
+    padding: 0.1em 0.35em;
+    border-radius: 4px;
+}
+.editor a { color: var(--accent); }
+.editor ul, .editor ol { margin: 0.4rem 0; padding-left: 1.35rem; }
+
+.previews {
+    margin-top: 0.85rem;
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
+.media-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 0.5rem;
+}
+.media-item {
+    position: relative;
+    border-radius: 12px;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    aspect-ratio: 4/3;
+    background: var(--chip-bg);
+}
+.media-item img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+}
+.dismiss-btn {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    border: none;
+    background: rgba(15, 20, 25, .78);
+    color: #fff;
+    font-size: 15px;
+    line-height: 1;
+    cursor: pointer;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+.dismiss-btn:hover { background: rgba(15, 20, 25, .95); }
+
+.preview-card {
+    position: relative;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+    background: var(--bg);
+}
+.preview-card__img {
+    width: 100%;
+    max-height: 260px;
+    object-fit: cover;
+    display: block;
+    background: var(--chip-bg);
+}
+.preview-card__body {
+    padding: 0.7rem 0.9rem;
+}
+.preview-card__domain {
+    font-size: 0.78rem;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+.preview-card__badge {
+    display: inline-block;
+    background: #ff0000;
+    color: #fff;
+    font-size: 0.68rem;
+    font-weight: 700;
+    padding: 0.08rem 0.4rem;
+    border-radius: 4px;
+}
+.preview-card__title {
+    font-weight: 600;
+    font-size: 0.95rem;
+    margin-top: 0.15rem;
+}
+.preview-card__desc {
+    font-size: 0.85rem;
+    color: var(--muted);
+    margin-top: 0.15rem;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+}
+
+.meta-row {
+    margin-top: 0.9rem;
+    padding-top: 0.8rem;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+}
+.cat-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+}
+.cat-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    padding: 0.28rem 0.68rem;
+    border-radius: 999px;
+    background: var(--chip-bg);
+    color: var(--text);
+    font-size: 0.82rem;
+    cursor: pointer;
+    user-select: none;
+    border: 1px solid transparent;
+}
+.cat-chip input { display: none; }
+.cat-chip.selected {
+    background: rgba(29, 155, 240, .14);
+    color: var(--accent);
+    border-color: rgba(29, 155, 240, .4);
+    font-weight: 600;
+}
+.tags-input {
+    flex: 1;
+    min-width: 140px;
+    background: transparent;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.28rem 0.75rem;
+    color: var(--text);
+    font-size: 0.82rem;
+    outline: none;
+}
+.tags-input:focus { border-color: var(--accent); }
+
+.toolbar {
+    margin-top: 0.8rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--border);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+}
+.fmt-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem;
+    align-items: center;
+}
+.fmt-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    cursor: pointer;
+    font-size: 0.92rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition: background .12s ease, color .12s ease;
+}
+.fmt-btn:hover { background: var(--chip-bg); color: var(--accent); }
+
+.actions {
+    display: flex;
+    align-items: center;
+    gap: 0.65rem;
+}
+.char-count {
+    font-size: 0.82rem;
+    color: var(--muted);
+    font-variant-numeric: tabular-nums;
+}
+.btn {
+    border: none;
+    border-radius: 999px;
+    font-weight: 700;
+    font-size: 0.92rem;
+    padding: 0.5rem 1.15rem;
+    cursor: pointer;
+    transition: opacity .15s ease, background .15s ease;
+}
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn--primary { background: var(--accent); color: #fff; }
+.btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
+.btn--ghost { background: var(--chip-bg); color: var(--text); font-weight: 600; }
+.btn--ghost:hover:not(:disabled) { opacity: 0.85; }
+
+.banner {
+    margin-top: 0.9rem;
+    padding: 0.75rem 1rem;
+    border-radius: 12px;
+    font-size: 0.9rem;
+    display: none;
+}
+.banner.show { display: block; }
+.banner.ok { background: var(--ok-bg); color: var(--ok-text); }
+.banner.err { background: var(--err-bg); color: var(--err-text); }
+.banner a { color: inherit; font-weight: 600; }
+
+.hint {
+    margin-top: 0.75rem;
+    text-align: center;
+    font-size: 0.78rem;
+    color: var(--muted);
+}
+</style>
+</head>
+<body>
+<div class="shell">
+    <div class="topbar">
+        <a class="topbar__brand" href="<?php echo esc_url($home); ?>"><?php echo esc_html($site_name); ?></a>
+        <div class="topbar__links">
+            <a href="<?php echo esc_url($home); ?>">View Notes</a>
+            <a href="<?php echo esc_url($admin); ?>">WP Admin</a>
+        </div>
+    </div>
+
+    <div class="card" id="composerCard">
+        <div class="composer-head">
+            <img class="avatar" src="<?php echo esc_url($avatar); ?>" alt="">
+            <div class="editor-wrap">
+                <div id="editor" class="editor" contenteditable="true" role="textbox" aria-multiline="true" data-placeholder="What's on your mind? Paste text, links, YouTube URLs, or images…"></div>
+
+                <div class="previews" id="previews">
+                    <div class="media-grid" id="mediaGrid" style="display:none;"></div>
+                    <div id="youtubeList"></div>
+                    <div id="linkCardSlot"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="meta-row">
+            <div class="cat-chips" id="catChips">
+                <?php foreach ($categories as $cat):
+                    $checked = ((int) $cat->term_id === $default_cat_id);
+                ?>
+                <label class="cat-chip <?php echo $checked ? 'selected' : ''; ?>">
+                    <input type="checkbox" name="cat" value="<?php echo (int) $cat->term_id; ?>" <?php echo $checked ? 'checked' : ''; ?>>
+                    <?php echo esc_html($cat->name); ?>
+                </label>
+                <?php endforeach; ?>
+            </div>
+            <input type="text" id="tagsInput" class="tags-input" placeholder="Tags (comma separated)">
+        </div>
+
+        <div class="toolbar">
+            <div class="fmt-buttons">
+                <button type="button" class="fmt-btn" data-cmd="bold" title="Bold (⌘B)"><b>B</b></button>
+                <button type="button" class="fmt-btn" data-cmd="italic" title="Italic (⌘I)"><i>I</i></button>
+                <button type="button" class="fmt-btn" data-cmd="strikeThrough" title="Strikethrough"><s>S</s></button>
+                <button type="button" class="fmt-btn" data-cmd="code" title="Inline code">&lt;/&gt;</button>
+                <button type="button" class="fmt-btn" data-cmd="blockquote" title="Quote">“”</button>
+                <button type="button" class="fmt-btn" data-cmd="insertUnorderedList" title="Bullet list">•</button>
+                <button type="button" class="fmt-btn" data-cmd="link" title="Link (⌘K)">🔗</button>
+                <button type="button" class="fmt-btn" id="imageBtn" title="Attach image">🖼</button>
+                <input type="file" id="imageInput" accept="image/jpeg,image/png,image/gif,image/webp" multiple style="display:none;">
+            </div>
+
+            <div class="actions">
+                <span class="char-count" id="charCount">0</span>
+                <button type="button" class="btn btn--ghost" id="draftBtn">Draft</button>
+                <button type="button" class="btn btn--primary" id="publishBtn">Post</button>
+            </div>
+        </div>
+    </div>
+
+    <div class="banner" id="banner"></div>
+    <p class="hint">⌘+Enter to publish · Paste or drag images directly · YouTube &amp; web links auto-preview</p>
+</div>
+
+<script>
+(() => {
+    const REST_BASE = <?php echo wp_json_encode($rest_base); ?>;
+    const NONCE = <?php echo wp_json_encode($nonce); ?>;
+
+    const editor = document.getElementById('editor');
+    const card = document.getElementById('composerCard');
+    const mediaGrid = document.getElementById('mediaGrid');
+    const youtubeList = document.getElementById('youtubeList');
+    const linkCardSlot = document.getElementById('linkCardSlot');
+    const charCount = document.getElementById('charCount');
+    const publishBtn = document.getElementById('publishBtn');
+    const draftBtn = document.getElementById('draftBtn');
+    const banner = document.getElementById('banner');
+    const imageBtn = document.getElementById('imageBtn');
+    const imageInput = document.getElementById('imageInput');
+    const tagsInput = document.getElementById('tagsInput');
+
+    const state = {
+        images: [],          // [{ id, url, alt }]
+        youtube: new Map(),  // videoId -> preview object
+        dismissedYt: new Set(),
+        linkPreview: null,
+        dismissedUrls: new Set(),
+        pendingUrls: new Set(),
+        uploading: 0,
+    };
+
+    const URL_RE = /\bhttps?:\/\/[^\s<>"'\)\]]+/gi;
+
+    function showBanner(type, html) {
+        banner.className = 'banner show ' + type;
+        banner.innerHTML = html;
+    }
+
+    function clearBanner() {
+        banner.className = 'banner';
+        banner.innerHTML = '';
+    }
+
+    function esc(str) {
+        const d = document.createElement('div');
+        d.textContent = str || '';
+        return d.innerHTML;
+    }
+
+    function stripTrailingPunct(url) {
+        return url.replace(/[.,!?;:]+$/, '');
+    }
+
+    function extractYoutubeId(url) {
+        try {
+            const u = new URL(url);
+            const host = u.hostname.replace(/^www\./, '').toLowerCase();
+            if (host === 'youtu.be') {
+                const m = u.pathname.match(/^\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+                return m ? m[1] : null;
+            }
+            if (['youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtube-nocookie.com'].includes(host)) {
+                const v = u.searchParams.get('v');
+                if (v && /^[A-Za-z0-9_-]{11}$/.test(v)) return v;
+                const m = u.pathname.match(/^\/(?:shorts|embed|live|v)\/([A-Za-z0-9_-]{11})(?:\/|$)/);
+                return m ? m[1] : null;
+            }
+        } catch {}
+        return null;
+    }
+
+    function updateCharCount() {
+        const text = (editor.innerText || '').trim();
+        charCount.textContent = text.length;
+    }
+
+    // Category chips toggle styling
+    document.querySelectorAll('.cat-chip input').forEach((input) => {
+        input.addEventListener('change', () => {
+            input.closest('.cat-chip').classList.toggle('selected', input.checked);
+        });
+    });
+
+    // Formatting toolbar
+    document.querySelectorAll('.fmt-btn[data-cmd]').forEach((btn) => {
+        btn.addEventListener('mousedown', (e) => e.preventDefault());
+        btn.addEventListener('click', () => {
+            editor.focus();
+            const cmd = btn.dataset.cmd;
+            if (cmd === 'code') {
+                const sel = window.getSelection();
+                if (sel && sel.rangeCount && !sel.isCollapsed) {
+                    const code = document.createElement('code');
+                    code.textContent = sel.toString();
+                    const range = sel.getRangeAt(0);
+                    range.deleteContents();
+                    range.insertNode(code);
+                    range.setStartAfter(code);
+                    range.collapse(true);
+                    sel.removeAllRanges();
+                    sel.addRange(range);
+                }
+            } else if (cmd === 'blockquote') {
+                document.execCommand('formatBlock', false, 'blockquote');
+            } else if (cmd === 'link') {
+                const url = prompt('Enter URL (https://...)');
+                if (url && /^https?:\/\//i.test(url.trim())) {
+                    const sel = window.getSelection();
+                    if (sel && sel.isCollapsed) {
+                        document.execCommand('insertHTML', false, `<a href="${esc(url.trim())}" target="_blank" rel="noopener noreferrer">${esc(url.trim())}</a>`);
+                    } else {
+                        document.execCommand('createLink', false, url.trim());
+                    }
+                    scheduleUrlScan();
+                }
+            } else {
+                document.execCommand(cmd, false, null);
+            }
+            updateCharCount();
+        });
+    });
+
+    // Keyboard shortcuts
+    editor.addEventListener('keydown', (e) => {
+        if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+            e.preventDefault();
+            submitPost('publish');
+        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+            e.preventDefault();
+            document.querySelector('.fmt-btn[data-cmd="link"]').click();
+        }
+    });
+
+    // Clean paste for text/HTML from X & support pasting images directly
+    editor.addEventListener('paste', async (e) => {
+        const items = Array.from(e.clipboardData?.items || []);
+        const imageFiles = items
+            .filter((it) => it.kind === 'file' && it.type.startsWith('image/'))
+            .map((it) => it.getAsFile())
+            .filter(Boolean);
+
+        if (imageFiles.length > 0) {
+            e.preventDefault();
+            for (const file of imageFiles) {
+                await uploadImage(file);
+            }
+            return;
+        }
+
+        const html = e.clipboardData?.getData('text/html');
+        const text = e.clipboardData?.getData('text/plain') || '';
+        if (html) {
+            e.preventDefault();
+            const cleaned = sanitizePastedHtml(html);
+            document.execCommand('insertHTML', false, cleaned || esc(text).replace(/\n/g, '<br>'));
+            updateCharCount();
+            scheduleUrlScan();
+        } else if (text) {
+            e.preventDefault();
+            document.execCommand('insertText', false, text);
+            updateCharCount();
+            scheduleUrlScan();
+        }
+    });
+
+    function sanitizePastedHtml(raw) {
+        const doc = new DOMParser().parseFromString(raw, 'text/html');
+        const allowed = new Set(['P', 'DIV', 'BR', 'STRONG', 'B', 'EM', 'I', 'S', 'DEL', 'CODE', 'BLOCKQUOTE', 'UL', 'OL', 'LI', 'A']);
+        function walk(node) {
+            if (node.nodeType === Node.TEXT_NODE) {
+                return esc(node.nodeValue);
+            }
+            if (node.nodeType !== Node.ELEMENT_NODE) return '';
+            const tag = node.tagName.toUpperCase();
+            if (tag === 'SCRIPT' || tag === 'STYLE') return '';
+            let inner = '';
+            node.childNodes.forEach((c) => { inner += walk(c); });
+            if (!allowed.has(tag)) return inner;
+            if (tag === 'BR') return '<br>';
+            if (tag === 'A') {
+                const href = node.getAttribute('href') || '';
+                if (!/^https?:\/\//i.test(href)) return inner;
+                return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${inner}</a>`;
+            }
+            const outTag = tag === 'B' ? 'strong' : (tag === 'I' ? 'em' : tag.toLowerCase());
+            return `<${outTag}>${inner}</${outTag}>`;
+        }
+        return walk(doc.body);
+    }
+
+    // Drag & drop + file picker images
+    imageBtn.addEventListener('click', () => imageInput.click());
+    imageInput.addEventListener('change', async () => {
+        const files = Array.from(imageInput.files || []);
+        imageInput.value = '';
+        for (const f of files) {
+            await uploadImage(f);
+        }
+    });
+
+    card.addEventListener('dragover', (e) => {
+        e.preventDefault();
+        card.classList.add('dragover');
+    });
+    card.addEventListener('dragleave', () => card.classList.remove('dragover'));
+    card.addEventListener('drop', async (e) => {
+        e.preventDefault();
+        card.classList.remove('dragover');
+        const files = Array.from(e.dataTransfer?.files || []).filter((f) => f.type.startsWith('image/'));
+        for (const f of files) {
+            await uploadImage(f);
+        }
+    });
+
+    async function uploadImage(file) {
+        state.uploading++;
+        publishBtn.disabled = true;
+        clearBanner();
+        try {
+            const fd = new FormData();
+            fd.append('file', file, file.name || 'paste.png');
+            const resp = await fetch(`${REST_BASE}/upload`, {
+                method: 'POST',
+                headers: { 'X-WP-Nonce': NONCE },
+                credentials: 'same-origin',
+                body: fd,
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.message || 'Image upload failed');
+            state.images.push(data);
+            renderMedia();
+        } catch (err) {
+            showBanner('err', esc(err.message));
+        } finally {
+            state.uploading--;
+            publishBtn.disabled = state.uploading > 0;
+        }
+    }
+
+    function renderMedia() {
+        if (state.images.length === 0) {
+            mediaGrid.style.display = 'none';
+            mediaGrid.innerHTML = '';
+            return;
+        }
+        mediaGrid.style.display = 'grid';
+        mediaGrid.innerHTML = state.images.map((img, i) => `
+            <div class="media-item">
+                <img src="${esc(img.url)}" alt="">
+                <button type="button" class="dismiss-btn" data-remove-img="${i}" title="Remove image">&times;</button>
+            </div>
+        `).join('');
+        mediaGrid.querySelectorAll('[data-remove-img]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                state.images.splice(Number(btn.dataset.removeImg), 1);
+                renderMedia();
+            });
+        });
+    }
+
+    // URL detection & preview fetching
+    let scanTimer = null;
+    function scheduleUrlScan() {
+        clearTimeout(scanTimer);
+        scanTimer = setTimeout(scanUrls, 500);
+    }
+
+    editor.addEventListener('input', () => {
+        updateCharCount();
+        scheduleUrlScan();
+    });
+
+    function collectUrls() {
+        const urls = new Set();
+        const text = editor.innerText || '';
+        const matches = text.match(URL_RE) || [];
+        matches.forEach((m) => urls.add(stripTrailingPunct(m)));
+        editor.querySelectorAll('a[href]').forEach((a) => {
+            if (/^https?:\/\//i.test(a.href)) urls.add(a.href);
+        });
+        return Array.from(urls);
+    }
+
+    async function scanUrls() {
+        const urls = collectUrls();
+
+        // Detect YouTube links first
+        for (const url of urls) {
+            const ytId = extractYoutubeId(url);
+            if (ytId && !state.youtube.has(ytId) && !state.dismissedYt.has(ytId) && !state.pendingUrls.has(url)) {
+                fetchPreview(url);
+            }
+        }
+
+        // Detect first non-YouTube web link for a preview card (if we don't have one yet)
+        if (!state.linkPreview) {
+            for (const url of urls) {
+                if (extractYoutubeId(url)) continue;
+                if (state.dismissedUrls.has(url) || state.pendingUrls.has(url)) continue;
+                fetchPreview(url);
+                break;
+            }
+        }
+    }
+
+    async function fetchPreview(url) {
+        state.pendingUrls.add(url);
+        try {
+            const resp = await fetch(`${REST_BASE}/preview`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-WP-Nonce': NONCE,
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({ url }),
+            });
+            if (!resp.ok) return;
+            const data = await resp.json();
+            if (data.type === 'youtube' && data.video_id) {
+                if (!state.dismissedYt.has(data.video_id)) {
+                    state.youtube.set(data.video_id, data);
+                    renderYoutube();
+                }
+            } else if (data.type === 'link' && (data.title || data.image || data.description)) {
+                if (!state.linkPreview && !state.dismissedUrls.has(url)) {
+                    state.linkPreview = data;
+                    renderLinkCard();
+                }
+            }
+        } catch {
+            // Silently ignore unreachable preview URLs
+        } finally {
+            state.pendingUrls.delete(url);
+        }
+    }
+
+    function renderYoutube() {
+        if (state.youtube.size === 0) {
+            youtubeList.innerHTML = '';
+            return;
+        }
+        youtubeList.innerHTML = Array.from(state.youtube.values()).map((yt) => `
+            <div class="preview-card" style="margin-bottom:0.5rem;">
+                <button type="button" class="dismiss-btn" data-remove-yt="${esc(yt.video_id)}" title="Don't embed video">&times;</button>
+                ${yt.image ? `<img class="preview-card__img" src="${esc(yt.image)}" alt="">` : ''}
+                <div class="preview-card__body">
+                    <div class="preview-card__domain"><span class="preview-card__badge">YouTube</span> ${esc(yt.author || 'youtube.com')}</div>
+                    <div class="preview-card__title">${esc(yt.title)}</div>
+                </div>
+            </div>
+        `).join('');
+        youtubeList.querySelectorAll('[data-remove-yt]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const id = btn.dataset.removeYt;
+                state.youtube.delete(id);
+                state.dismissedYt.add(id);
+                renderYoutube();
+            });
+        });
+    }
+
+    function renderLinkCard() {
+        const lp = state.linkPreview;
+        if (!lp) {
+            linkCardSlot.innerHTML = '';
+            return;
+        }
+        linkCardSlot.innerHTML = `
+            <div class="preview-card">
+                <button type="button" class="dismiss-btn" id="dismissLinkCard" title="Remove link preview">&times;</button>
+                ${lp.image ? `<img class="preview-card__img" src="${esc(lp.image)}" alt="" referrerpolicy="no-referrer">` : ''}
+                <div class="preview-card__body">
+                    <div class="preview-card__domain">${esc(lp.domain)}</div>
+                    ${lp.title ? `<div class="preview-card__title">${esc(lp.title)}</div>` : ''}
+                    ${lp.description ? `<div class="preview-card__desc">${esc(lp.description)}</div>` : ''}
+                </div>
+            </div>
+        `;
+        document.getElementById('dismissLinkCard').addEventListener('click', () => {
+            state.dismissedUrls.add(lp.url);
+            state.linkPreview = null;
+            renderLinkCard();
+            scanUrls();
+        });
+    }
+
+    async function submitPost(status) {
+        if (state.uploading > 0) return;
+        const html = editor.innerHTML.trim();
+        const youtubeUrls = Array.from(state.youtube.values()).map((y) => y.url);
+        if (!html && state.images.length === 0 && youtubeUrls.length === 0 && !state.linkPreview) {
+            showBanner('err', 'Write something or attach media first.');
+            return;
+        }
+
+        const categories = Array.from(document.querySelectorAll('.cat-chip input:checked')).map((el) => Number(el.value));
+        publishBtn.disabled = true;
+        draftBtn.disabled = true;
+        clearBanner();
+
+        try {
+            const resp = await fetch(`${REST_BASE}/publish`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-WP-Nonce': NONCE,
+                },
+                credentials: 'same-origin',
+                body: JSON.stringify({
+                    html,
+                    youtube_urls: youtubeUrls,
+                    images: state.images,
+                    link_preview: state.linkPreview,
+                    categories,
+                    tags: tagsInput.value,
+                    status,
+                }),
+            });
+            const data = await resp.json();
+            if (!resp.ok) throw new Error(data.message || 'Publish failed');
+
+            const label = status === 'draft' ? 'Saved draft!' : 'Published!';
+            showBanner('ok', `${label} <a href="${esc(data.url)}" target="_blank">View post</a> · <a href="${esc(data.edit_url)}" target="_blank">Edit in WP</a>`);
+
+            // Reset composer for the next post
+            editor.innerHTML = '';
+            tagsInput.value = '';
+            state.images = [];
+            state.youtube.clear();
+            state.dismissedYt.clear();
+            state.linkPreview = null;
+            state.dismissedUrls.clear();
+            renderMedia();
+            renderYoutube();
+            renderLinkCard();
+            updateCharCount();
+            editor.focus();
+        } catch (err) {
+            showBanner('err', esc(err.message));
+        } finally {
+            publishBtn.disabled = false;
+            draftBtn.disabled = false;
+        }
+    }
+
+    publishBtn.addEventListener('click', () => submitPost('publish'));
+    draftBtn.addEventListener('click', () => submitPost('draft'));
+
+    editor.focus();
+})();
+</script>
+</body>
+</html>
+    <?php
+}

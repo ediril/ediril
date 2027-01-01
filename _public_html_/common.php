@@ -137,12 +137,18 @@ function getRecentNotes($limit = 3) {
         $rawExcerpt = $post['excerpt']['rendered'] ?? '';
         $rawDate = $post['date'] ?? null;
 
-        $title = html_entity_decode($rawTitle, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        $title = trim(html_entity_decode($rawTitle, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
         $excerpt = html_entity_decode(
             build_note_excerpt($rawExcerpt, NOTES_EXCERPT_LENGTH),
             ENT_QUOTES | ENT_HTML5,
             'UTF-8'
         );
+
+        // Titleless posts (e.g. from quick-post) use the excerpt as the clickable link text.
+        if ($title === '') {
+            $title = $excerpt !== '' ? $excerpt : 'Note';
+            $excerpt = '';
+        }
 
         $date = $rawDate ? date('M j, Y', strtotime($rawDate)) : '';
 

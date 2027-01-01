@@ -59,3 +59,28 @@ cp wordpress/mu-plugins/sitemap.php _public_html_/notes/wp-content/mu-plugins/
 On the server, copy it into `/var/www/emrahdiril/notes/wp-content/mu-plugins/`
 (and `/var/www/emrahdiril/millionminds/notes/wp-content/mu-plugins/` for Million Minds).
 To undo, delete the file.
+
+## mu-plugins/quick-post.php
+
+Adds a private X/Twitter-style composer at `/notes/compose` for publishing
+titleless posts directly to WordPress:
+
+- Returns a standard `404` when not logged in (or without `publish_posts`).
+- Rich text toolbar (bold, italic, strikethrough, inline code, quote, bullet
+  list, links) + clean HTML paste from X.
+- Drag-and-drop or clipboard-paste images straight to the WordPress Media Library.
+- Auto-detects YouTube URLs (saves native WordPress YouTube embed blocks) and
+  web links (fetches Open Graph preview image/title/description and embeds a
+  dismissible link preview card).
+- Category picker, optional tags, Draft/Publish buttons, and `Cmd+Enter` to post.
+- Renders titleless posts cleanly in `/notes/` listings and `<title>` tags.
+
+### Install
+
+```sh
+mkdir -p _public_html_/notes/wp-content/mu-plugins
+cp wordpress/mu-plugins/quick-post.php _public_html_/notes/wp-content/mu-plugins/
+```
+
+On the server, copy it into `/var/www/emrahdiril/notes/wp-content/mu-plugins/`.
+No rewrite flush or activation needed. To remove it, delete the file.
