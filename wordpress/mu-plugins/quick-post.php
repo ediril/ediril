@@ -1938,6 +1938,8 @@ body {
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn--primary { background: var(--accent); color: #fff; }
 .btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
+.btn--ghost { background: transparent; color: var(--muted); border: 1px solid var(--border); font-weight: 600; }
+.btn--ghost:hover:not(:disabled) { color: var(--text); border-color: var(--muted); }
 
 .banner {
     margin-top: 0.9rem;
@@ -2030,6 +2032,7 @@ body {
 
             <div class="actions">
                 <span class="char-count" id="charCount">0</span>
+                <button type="button" class="btn btn--ghost" id="clearBtn" title="Clear composer and start over">Clear</button>
                 <button type="button" class="btn btn--primary" id="publishBtn">Post</button>
             </div>
         </div>
@@ -2053,6 +2056,7 @@ body {
     const linkCardSlot = document.getElementById('linkCardSlot');
     const charCount = document.getElementById('charCount');
     const publishBtn = document.getElementById('publishBtn');
+    const clearBtn = document.getElementById('clearBtn');
     const loadPostBtn = document.getElementById('loadPostBtn');
     const editBar = document.getElementById('editBar');
     const editBarLabel = document.getElementById('editBarLabel');
@@ -2245,6 +2249,25 @@ body {
     });
 
     cancelEditBtn.addEventListener('click', () => {
+        clearBanner();
+        resetComposer();
+    });
+
+    clearBtn.addEventListener('click', () => {
+        const hasContent = Boolean(
+            (editor.innerText || '').trim()
+            || state.images.length
+            || state.youtube.size
+            || state.xPosts.size
+            || state.linkPreview
+            || slugInput.value.trim()
+            || tagsInput.value.trim()
+            || dateInput.value.trim()
+            || state.editingId
+        );
+        if (hasContent && !confirm('Clear the composer and start over?')) {
+            return;
+        }
         clearBanner();
         resetComposer();
     });
