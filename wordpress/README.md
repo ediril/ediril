@@ -62,8 +62,8 @@ To undo, delete the file.
 
 ## mu-plugins/quick-post.php
 
-Adds a private X/Twitter-style composer at `/notes/wp-admin/compose` (also
-linked under Posts → Quick Compose and the admin bar's `+ New` menu) for
+Adds a private X/Twitter-style composer at `/notes/wp-admin/quick-post` (also
+linked under Posts → Quick Post and the admin bar's `+ New` menu) for
 publishing titleless posts directly to WordPress:
 
 - Returns a standard `404` when not logged in (or without `publish_posts`).

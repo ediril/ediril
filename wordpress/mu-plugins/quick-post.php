@@ -1,14 +1,14 @@
 <?php
 /**
  * Plugin Name: Quick Post Composer
- * Description: Private X/Twitter-style composer at /notes/wp-admin/compose (404 when logged out) for publishing titleless posts with rich text, images, YouTube & X embeds, and link preview cards.
+ * Description: Private X/Twitter-style composer at /notes/wp-admin/quick-post (404 when logged out) for publishing titleless posts with rich text, images, YouTube & X embeds, and link preview cards.
  */
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
-const EMD_QP_SLUG = 'wp-admin/compose';
+const EMD_QP_SLUG = 'wp-admin/quick-post';
 const EMD_QP_REST_NS = 'emd-quick-post/v1';
 
 // WordPress core registers twitter.com oEmbed but not x.com; register x.com so
@@ -850,13 +850,13 @@ add_action('rest_api_init', function () {
 });
 
 /**
- * Add Quick Compose shortcuts in the WP Admin sidebar (under Posts) and top admin bar.
+ * Add Quick Post shortcuts in the WP Admin sidebar (under Posts) and top admin bar.
  */
 add_action('admin_menu', function () {
     global $submenu;
     if (current_user_can('publish_posts')) {
         $submenu['edit.php'][] = [
-            'Quick Compose',
+            'Quick Post',
             'publish_posts',
             esc_url(home_url('/' . EMD_QP_SLUG)),
         ];
@@ -868,7 +868,7 @@ add_action('admin_bar_menu', function ($wp_admin_bar) {
         return;
     }
     $wp_admin_bar->add_node([
-        'id' => 'emd-quick-compose',
+        'id' => 'emd-quick-post',
         'parent' => 'new-content',
         'title' => 'Quick Post',
         'href' => home_url('/' . EMD_QP_SLUG),
@@ -876,7 +876,7 @@ add_action('admin_bar_menu', function ($wp_admin_bar) {
 }, 100);
 
 /**
- * Intercept /notes/wp-admin/compose without needing rewrite rule flushes.
+ * Intercept /notes/wp-admin/quick-post without needing rewrite rule flushes.
  * If not logged in (or cannot publish), do nothing so WordPress returns a standard 404.
  */
 add_action('template_redirect', function () {
@@ -920,7 +920,7 @@ function emd_qp_render_composer() {
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex, nofollow">
-<title>Compose — <?php echo esc_html($site_name); ?></title>
+<title>Quick Post — <?php echo esc_html($site_name); ?></title>
 <style>
 :root {
     --bg: #f7f8fa;
