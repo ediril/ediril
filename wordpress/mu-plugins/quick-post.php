@@ -557,19 +557,39 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                 }
             };
 
-            foreach ($root->childNodes as $node) {
+            $has_block_child = function ($el) {
+                foreach ($el->childNodes as $c) {
+                    if ($c->nodeType === XML_ELEMENT_NODE && in_array(strtolower($c->nodeName), ['div', 'p', 'blockquote', 'ul', 'ol'], true)) {
+                        return true;
+                    }
+                }
+                return false;
+            };
+
+            $walk_node = null;
+            $walk_node = function ($node) use (&$walk_node, $dom, $has_block_child, &$inline_line, $push_inline, &$md_buf, $flush_md, &$blocks) {
                 if ($node->nodeType === XML_TEXT_NODE) {
                     $inline_line .= esc_html($node->nodeValue);
-                    continue;
+                    return;
                 }
                 if ($node->nodeType !== XML_ELEMENT_NODE) {
-                    continue;
+                    return;
                 }
                 $tag = strtolower($node->nodeName);
                 if ($tag === 'br') {
                     $inline_line .= "\n";
                 } elseif (in_array($tag, ['p', 'div'], true)) {
                     $push_inline();
+                    if ($has_block_child($node)) {
+                        foreach ($node->childNodes as $child) {
+                            $walk_node($child);
+                        }
+                        $push_inline();
+                        if ($tag === 'p') {
+                            $md_buf[] = '';
+                        }
+                        return;
+                    }
                     $inner = '';
                     foreach ($node->childNodes as $child) {
                         $inner .= $dom->saveHTML($child);
@@ -621,6 +641,10 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                 } else {
                     $inline_line .= $dom->saveHTML($node);
                 }
+            };
+
+            foreach ($root->childNodes as $node) {
+                $walk_node($node);
             }
             $push_inline();
             $flush_md();
