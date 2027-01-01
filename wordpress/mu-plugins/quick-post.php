@@ -1,14 +1,14 @@
 <?php
 /**
  * Plugin Name: Quick Post Composer
- * Description: Private X/Twitter-style composer at /notes/compose (404 when logged out) for publishing titleless posts with rich text, images, YouTube embeds, and link preview cards.
+ * Description: Private X/Twitter-style composer at /notes/wp-admin/compose (404 when logged out) for publishing titleless posts with rich text, images, YouTube embeds, and link preview cards.
  */
 
 if (!defined('ABSPATH')) {
     exit;
 }
 
-const EMD_QP_SLUG = 'compose';
+const EMD_QP_SLUG = 'wp-admin/compose';
 const EMD_QP_REST_NS = 'emd-quick-post/v1';
 
 /**
@@ -667,7 +667,33 @@ add_action('rest_api_init', function () {
 });
 
 /**
- * Intercept /notes/compose without needing rewrite rule flushes.
+ * Add Quick Compose shortcuts in the WP Admin sidebar (under Posts) and top admin bar.
+ */
+add_action('admin_menu', function () {
+    global $submenu;
+    if (current_user_can('publish_posts')) {
+        $submenu['edit.php'][] = [
+            'Quick Compose',
+            'publish_posts',
+            esc_url(home_url('/' . EMD_QP_SLUG)),
+        ];
+    }
+});
+
+add_action('admin_bar_menu', function ($wp_admin_bar) {
+    if (!current_user_can('publish_posts')) {
+        return;
+    }
+    $wp_admin_bar->add_node([
+        'id' => 'emd-quick-compose',
+        'parent' => 'new-content',
+        'title' => 'Quick Post',
+        'href' => home_url('/' . EMD_QP_SLUG),
+    ]);
+}, 100);
+
+/**
+ * Intercept /notes/wp-admin/compose without needing rewrite rule flushes.
  * If not logged in (or cannot publish), do nothing so WordPress returns a standard 404.
  */
 add_action('template_redirect', function () {
