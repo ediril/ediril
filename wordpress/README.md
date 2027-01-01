@@ -89,8 +89,8 @@ Replaces the `/notes/` post list (home, archives, search) with a clean,
 consistent layout across titled essays and titleless quick-posts, aligns the
 site header with the posts, and adds automatic system dark mode:
 
-- Aligns the header (`Emrah's Notes`, larger typography), post list, and footer
-  to the same `820px` wide container on desktop.
+- Centers the header (`Emrah's Notes`, larger typography), post list, and
+  footer in a clean `680px` reading column.
 - Dates placed cleanly under titles on titled posts, and a clickable
   date+time header (`December 30, 2026 · 3:32 PM`) above titleless posts.
 - Automatic excerpts on all posts (`Read more →` when truncated on titleless
