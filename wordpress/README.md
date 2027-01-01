@@ -71,7 +71,7 @@ publishing titleless posts directly to WordPress:
 - Drag-and-drop or clipboard-paste images straight to the WordPress Media Library.
 - Auto-detects YouTube URLs and X/Twitter status URLs (saves native WordPress embed blocks and registers `x.com` oEmbed) plus web links (fetches Open Graph preview image/title/description and embeds a dismissible link preview card).
 - Editable URL slug preview (auto-generated from opening words), category picker, optional tags, optional past date/datetime/timestamp (supports picker, `YYYY-MM-DD HH:MM`, ISO 8601, Unix seconds/ms, or X timestamps like `3:45 PM · Dec 15, 2026`; blank = now; future rejected), and `Cmd+Enter` to post.
-- Renders titleless posts inline as micro-posts in `/notes/` (with clickable date permalinks) and sets `<title>` automatically.
+- Renders titleless posts as clean excerpts in `/notes/` (with clickable date permalinks and "Read more →" when truncated) and sets `<title>` automatically.
 
 ### Install
 

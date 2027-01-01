@@ -767,8 +767,8 @@ function emd_qp_parse_past_date($raw, ?DateTimeImmutable $now = null) {
 /**
  * Titleless post display improvements:
  * 1) Give titleless single posts a sensible <title> from their content (unless subtitle.php already set one).
- * 2) In post lists (/notes/ index, archives), render the actual formatted post content inline (WordPress Aside/Status microblog style)
- *    with the date linking to the post permalink — no fake truncated title.
+ * 2) In post lists (/notes/ index, archives), render a clean excerpt (with a "Read more" link when truncated)
+ *    and make the date link to the post permalink — no fake truncated headline and no full-post wall of text.
  * 3) Style .emd-micro-post and .emd-link-card cleanly on the front end.
  */
 add_filter('document_title_parts', function ($parts) {
@@ -779,8 +779,7 @@ add_filter('document_title_parts', function ($parts) {
 }, 20);
 
 add_filter('render_block_core/post-title', function ($content, $block, $instance) {
-    static $rendering_micro = false;
-    if ($rendering_micro || trim((string) $content) !== '') {
+    if (trim((string) $content) !== '') {
         return $content;
     }
     $is_link = !empty($block['attrs']['isLink']);
@@ -795,10 +794,12 @@ add_filter('render_block_core/post-title', function ($content, $block, $instance
     if (!$post) {
         return $content;
     }
-    $rendering_micro = true;
-    $rendered = apply_filters('the_content', $post->post_content);
-    $rendering_micro = false;
-    return '<div class="emd-micro-post">' . $rendered . '</div>';
+    $permalink = get_permalink($post_id);
+    $excerpt = emd_qp_text_snippet($post_id, 240);
+    $more = ($permalink && str_ends_with($excerpt, '…'))
+        ? ' <a class="emd-micro-more" href="' . esc_url($permalink) . '">Read more &rarr;</a>'
+        : '';
+    return '<div class="emd-micro-post"><p>' . esc_html($excerpt) . $more . '</p></div>';
 }, 10, 3);
 
 add_filter('render_block_core/post-date', function ($content, $block, $instance) {
@@ -830,6 +831,8 @@ add_action('wp_head', function () {
 .emd-micro-date-link{color:inherit;text-decoration:none;}
 .emd-micro-date-link:hover{text-decoration:underline;}
 .emd-micro-post{width:100%;border-left:2px solid rgba(128,128,128,.3);padding-left:1rem;margin:.15rem 0 .5rem;font-size:1rem;line-height:1.6;}
+.emd-micro-more{white-space:nowrap;font-size:.9em;opacity:.75;text-decoration:none;}
+.emd-micro-more:hover{opacity:1;text-decoration:underline;}
 .emd-micro-post > :first-child{margin-top:0;}
 .emd-micro-post > :last-child{margin-bottom:0;}
 .emd-micro-post p,.emd-micro-post ul,.emd-micro-post ol,.emd-micro-post blockquote,.emd-micro-post pre{margin:.65rem 0;}
