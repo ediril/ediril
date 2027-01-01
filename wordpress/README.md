@@ -73,7 +73,7 @@ publishing titleless posts directly to WordPress:
 - Auto-detects YouTube URLs (saves native WordPress YouTube embed blocks) and
   web links (fetches Open Graph preview image/title/description and embeds a
   dismissible link preview card).
-- Category picker, optional tags, Draft/Publish buttons, and `Cmd+Enter` to post.
+- Category picker, optional tags, optional past date/datetime/timestamp (supports picker, `YYYY-MM-DD HH:MM`, ISO 8601, Unix seconds/ms, or X timestamps like `3:45 PM · Dec 15, 2026`; blank = now; future rejected), Draft/Publish buttons, and `Cmd+Enter` to post.
 - Renders titleless posts cleanly in `/notes/` listings and `<title>` tags.
 
 ### Install

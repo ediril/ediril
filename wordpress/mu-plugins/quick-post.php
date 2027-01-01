@@ -445,6 +445,70 @@ function emd_qp_link_card_html($preview) {
 }
 
 /**
+ * Helper: parse an optional past date, datetime, ISO 8601 string, Unix timestamp
+ * (seconds or milliseconds), or X/Twitter timestamp ("3:45 PM · Dec 15, 2026").
+ * Blank returns null (= publish now). Future or invalid values return WP_Error.
+ */
+function emd_qp_parse_past_date($raw, ?DateTimeImmutable $now = null) {
+    $raw = trim((string) $raw);
+    if ($raw === '') {
+        return null;
+    }
+
+    $now = $now ?? current_datetime();
+    $tz = $now->getTimezone();
+    $dt = null;
+
+    if (preg_match('/^\d{10}$/', $raw)) {
+        // Unix timestamp in seconds
+        $dt = (new DateTimeImmutable('@' . $raw))->setTimezone($tz);
+    } elseif (preg_match('/^\d{13}$/', $raw)) {
+        // Unix timestamp in milliseconds
+        $secs = intdiv((int) $raw, 1000);
+        $dt = (new DateTimeImmutable('@' . $secs))->setTimezone($tz);
+    } elseif (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $raw, $m)) {
+        if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1])) {
+            return new WP_Error('invalid_date', 'Invalid date.', ['status' => 400]);
+        }
+        $today = $now->format('Y-m-d');
+        if ($raw > $today) {
+            return new WP_Error('future_date', 'Future dates are not allowed.', ['status' => 400]);
+        }
+        $dt = ($raw === $today)
+            ? $now
+            : new DateTimeImmutable($raw . ' 12:00:00', $tz);
+    } elseif (preg_match('/^(\d{4})-(\d{2})-(\d{2})[T ](\d{2}):(\d{2})(?::(\d{2}))?$/', $raw, $m)) {
+        if (!checkdate((int) $m[2], (int) $m[3], (int) $m[1]) || (int) $m[4] > 23 || (int) $m[5] > 59 || (isset($m[6]) && (int) $m[6] > 59)) {
+            return new WP_Error('invalid_date', 'Invalid date or time.', ['status' => 400]);
+        }
+        $sec = $m[6] ?? '00';
+        $dt = new DateTimeImmutable("{$m[1]}-{$m[2]}-{$m[3]} {$m[4]}:{$m[5]}:{$sec}", $tz);
+    } else {
+        // Normalize X/Twitter style "3:45 PM · Dec 15, 2026" -> "Dec 15, 2026 3:45 PM"
+        $normalized = $raw;
+        if (preg_match('/^(\d{1,2}:\d{2}(?::\d{2})?\s*[ap]m)\s*[·•|\-]\s*(.+)$/iu', $normalized, $xm)) {
+            $normalized = trim($xm[2]) . ' ' . trim($xm[1]);
+        }
+        try {
+            $parsed = new DateTimeImmutable($normalized, $tz);
+            // Convert any explicit offset (e.g. ISO 8601 Z / +02:00) into the site timezone.
+            $dt = $parsed->setTimezone($tz);
+        } catch (Exception $e) {
+            return new WP_Error('invalid_date', 'Unrecognized date or timestamp.', ['status' => 400]);
+        }
+    }
+
+    if ($dt > $now) {
+        return new WP_Error('future_date', 'Future dates are not allowed.', ['status' => 400]);
+    }
+
+    return [
+        'post_date' => $dt->format('Y-m-d H:i:s'),
+        'post_date_gmt' => $dt->setTimezone(new DateTimeZone('UTC'))->format('Y-m-d H:i:s'),
+    ];
+}
+
+/**
  * Titleless post display improvements:
  * 1) Give titleless single posts a sensible <title> from their content (unless subtitle.php already set one).
  * 2) In query loops (/notes/ index, archives), render a clickable text snippet where an empty title would otherwise leave a blank row.
@@ -622,6 +686,10 @@ add_action('rest_api_init', function () {
             $cat_ids = array_values(array_filter(array_map('intval', (array) ($req->get_param('categories') ?? []))));
             $tags_raw = (string) ($req->get_param('tags') ?? '');
             $tags = array_values(array_filter(array_map('trim', explode(',', $tags_raw))));
+            $parsed_date = emd_qp_parse_past_date($req->get_param('date') ?? '');
+            if (is_wp_error($parsed_date)) {
+                return $parsed_date;
+            }
 
             $blocks = emd_qp_build_blocks($html, $youtube_urls, $images, is_array($link_preview) ? $link_preview : null);
             if (trim($blocks) === '') {
@@ -643,6 +711,11 @@ add_action('rest_api_init', function () {
                 'post_content' => $blocks,
                 'post_author' => get_current_user_id(),
             ];
+            if ($parsed_date !== null) {
+                $post_args['post_date'] = $parsed_date['post_date'];
+                $post_args['post_date_gmt'] = $parsed_date['post_date_gmt'];
+                $post_args['edit_date'] = true;
+            }
             if (!empty($cat_ids)) {
                 $post_args['post_category'] = $cat_ids;
             }
@@ -729,6 +802,7 @@ function emd_qp_render_composer() {
     $admin = admin_url('edit.php');
     $user = wp_get_current_user();
     $avatar = get_avatar_url($user->ID, ['size' => 80]);
+    $now_local = current_datetime()->format('Y-m-d\TH:i');
     ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -1003,6 +1077,48 @@ body {
     outline: none;
 }
 .tags-input:focus { border-color: var(--accent); }
+.date-field {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0 0.35rem 0 0.7rem;
+    min-width: 210px;
+}
+.date-field:focus-within { border-color: var(--accent); }
+.date-input {
+    background: transparent;
+    border: none;
+    padding: 0.28rem 0;
+    color: var(--text);
+    font-family: inherit;
+    font-size: 0.82rem;
+    outline: none;
+    width: 100%;
+    min-width: 0;
+}
+.date-picker-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    cursor: pointer;
+    padding: 0.15rem 0.3rem;
+    font-size: 0.85rem;
+    line-height: 1;
+    border-radius: 50%;
+}
+.date-picker-btn:hover { background: var(--chip-bg); color: var(--text); }
+.date-picker-hidden {
+    position: absolute;
+    opacity: 0;
+    pointer-events: none;
+    width: 1px;
+    height: 1px;
+    right: 0;
+    bottom: 0;
+    color-scheme: light dark;
+}
 
 .toolbar {
     margin-top: 0.8rem;
@@ -1118,6 +1234,11 @@ body {
                 <?php endforeach; ?>
             </div>
             <input type="text" id="tagsInput" class="tags-input" placeholder="Tags (comma separated)">
+            <div class="date-field">
+                <input type="text" id="dateInput" class="date-input" placeholder="Date / timestamp (blank = now)" title="Accepts YYYY-MM-DD, YYYY-MM-DD HH:MM, ISO 8601, Unix timestamp, or X timestamp (past only; blank = now)" aria-label="Publish date or timestamp (blank = now)">
+                <button type="button" class="date-picker-btn" id="datePickerBtn" title="Pick date &amp; time" aria-label="Pick date and time">📅</button>
+                <input type="datetime-local" id="datePicker" class="date-picker-hidden" max="<?php echo esc_attr($now_local); ?>" tabindex="-1" aria-hidden="true">
+            </div>
         </div>
 
         <div class="toolbar">
@@ -1162,6 +1283,31 @@ body {
     const imageBtn = document.getElementById('imageBtn');
     const imageInput = document.getElementById('imageInput');
     const tagsInput = document.getElementById('tagsInput');
+    const dateInput = document.getElementById('dateInput');
+    const datePickerBtn = document.getElementById('datePickerBtn');
+    const datePicker = document.getElementById('datePicker');
+
+    function localNowIso() {
+        const d = new Date();
+        const pad = (n) => String(n).padStart(2, '0');
+        return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    }
+
+    datePickerBtn.addEventListener('click', () => {
+        datePicker.max = localNowIso();
+        if (typeof datePicker.showPicker === 'function') {
+            datePicker.showPicker();
+        } else {
+            datePicker.focus();
+            datePicker.click();
+        }
+    });
+
+    datePicker.addEventListener('change', () => {
+        if (datePicker.value) {
+            dateInput.value = datePicker.value.replace('T', ' ');
+        }
+    });
 
     const state = {
         images: [],          // [{ id, url, alt }]
@@ -1538,6 +1684,8 @@ body {
             return;
         }
 
+        const postDate = dateInput.value.trim();
+
         const categories = Array.from(document.querySelectorAll('.cat-chip input:checked')).map((el) => Number(el.value));
         publishBtn.disabled = true;
         draftBtn.disabled = true;
@@ -1558,6 +1706,7 @@ body {
                     link_preview: state.linkPreview,
                     categories,
                     tags: tagsInput.value,
+                    date: postDate,
                     status,
                 }),
             });
@@ -1570,6 +1719,8 @@ body {
             // Reset composer for the next post
             editor.innerHTML = '';
             tagsInput.value = '';
+            dateInput.value = '';
+            datePicker.value = '';
             state.images = [];
             state.youtube.clear();
             state.dismissedYt.clear();
