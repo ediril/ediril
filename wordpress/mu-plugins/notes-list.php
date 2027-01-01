@@ -71,7 +71,7 @@ function emd_notes_list_render($content) {
         }
         $permalink = get_permalink($post_id);
         $title = trim((string) get_the_title($post_id));
-        $date_iso = get_the_date(DATE_W3C, $post_id);
+        $date_iso = get_the_date('Y-m-d', $post_id);
         $date_display = get_the_date('F j, Y', $post_id);
         [$excerpt, $truncated] = emd_notes_list_excerpt($post, $title === '' ? 240 : 200);
 
@@ -85,13 +85,12 @@ function emd_notes_list_render($content) {
                 . $excerpt_html
                 . '</li>';
         } else {
-            $datetime_display = get_the_date('F j, Y · g:i A', $post_id);
             $more = $truncated
                 ? ' <a class="emd-note-more" href="' . esc_url($permalink) . '">Read more &rarr;</a>'
                 : '';
             $rows[] = '<li class="emd-note-row emd-note-row--micro post-' . $post_id . '">'
                 . '<div class="emd-note-micro-meta">'
-                . '<a class="emd-note-date-link" href="' . esc_url($permalink) . '"><time class="emd-note-date" datetime="' . esc_attr($date_iso) . '">' . esc_html($datetime_display) . '</time></a>'
+                . '<a class="emd-note-date-link" href="' . esc_url($permalink) . '"><time class="emd-note-date" datetime="' . esc_attr($date_iso) . '">' . esc_html($date_display) . '</time></a>'
                 . '</div>'
                 . '<p class="emd-note-excerpt emd-note-excerpt--micro">' . esc_html($excerpt) . $more . '</p>'
                 . '</li>';
@@ -110,6 +109,11 @@ add_filter('render_block_core/post-template', function ($content) {
         return $content;
     }
     return emd_notes_list_render($content);
+}, 20);
+
+// Keep single post <time datetime="..."> date-only too (full timestamp stays in DB for sorting).
+add_filter('render_block_core/post-date', function ($content) {
+    return preg_replace('/datetime="(\d{4}-\d{2}-\d{2})T[^"]*"/', 'datetime="$1"', (string) $content);
 }, 20);
 
 // Print late (priority 100) so container width, header typography, and dark mode

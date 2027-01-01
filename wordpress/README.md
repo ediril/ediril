@@ -91,8 +91,9 @@ site header with the posts, and adds automatic system dark mode:
 
 - Centers the header (`Emrah's Notes`, larger typography), post list, and
   footer in a clean `680px` reading column.
-- Dates placed cleanly under titles on titled posts, and a clickable
-  date+time header (`December 30, 2026 · 3:32 PM`) above titleless posts.
+- Date-only display (`December 30, 2026`, with time hidden from public HTML
+  while still sorting by exact timestamp) under titles and as a clickable
+  permalink above titleless posts.
 - Automatic excerpts on all posts (`Read more →` when truncated on titleless
   posts) and system dark mode via `prefers-color-scheme: dark`.
 
