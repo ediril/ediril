@@ -1295,8 +1295,6 @@ body {
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .btn--primary { background: var(--accent); color: #fff; }
 .btn--primary:hover:not(:disabled) { background: var(--accent-hover); }
-.btn--ghost { background: var(--chip-bg); color: var(--text); font-weight: 600; }
-.btn--ghost:hover:not(:disabled) { opacity: 0.85; }
 
 .banner {
     margin-top: 0.9rem;
@@ -1377,7 +1375,6 @@ body {
 
             <div class="actions">
                 <span class="char-count" id="charCount">0</span>
-                <button type="button" class="btn btn--ghost" id="draftBtn">Draft</button>
                 <button type="button" class="btn btn--primary" id="publishBtn">Post</button>
             </div>
         </div>
@@ -1400,7 +1397,6 @@ body {
     const linkCardSlot = document.getElementById('linkCardSlot');
     const charCount = document.getElementById('charCount');
     const publishBtn = document.getElementById('publishBtn');
-    const draftBtn = document.getElementById('draftBtn');
     const banner = document.getElementById('banner');
     const imageBtn = document.getElementById('imageBtn');
     const imageInput = document.getElementById('imageInput');
@@ -1858,7 +1854,6 @@ body {
 
         const categories = Array.from(document.querySelectorAll('.cat-chip input:checked')).map((el) => Number(el.value));
         publishBtn.disabled = true;
-        draftBtn.disabled = true;
         clearBanner();
 
         try {
@@ -1884,8 +1879,7 @@ body {
             const data = await resp.json();
             if (!resp.ok) throw new Error(data.message || 'Publish failed');
 
-            const label = status === 'draft' ? 'Saved draft!' : 'Published!';
-            showBanner('ok', `${label} <a href="${esc(data.url)}" target="_blank">View post</a> · <a href="${esc(data.edit_url)}" target="_blank">Edit in WP</a>`);
+            showBanner('ok', `Published! <a href="${esc(data.url)}" target="_blank">View post</a> · <a href="${esc(data.edit_url)}" target="_blank">Edit in WP</a>`);
 
             // Reset composer for the next post
             editor.innerHTML = '';
@@ -1909,12 +1903,10 @@ body {
             showBanner('err', esc(err.message));
         } finally {
             publishBtn.disabled = false;
-            draftBtn.disabled = false;
         }
     }
 
     publishBtn.addEventListener('click', () => submitPost('publish'));
-    draftBtn.addEventListener('click', () => submitPost('draft'));
 
     editor.focus();
 })();
