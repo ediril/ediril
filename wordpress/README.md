@@ -82,3 +82,26 @@ cp wordpress/mu-plugins/quick-post.php _public_html_/notes/wp-content/mu-plugins
 
 On the server, copy it into `/var/www/emrahdiril/notes/wp-content/mu-plugins/`.
 No rewrite flush or activation needed. To remove it, delete the file.
+
+## mu-plugins/notes-list.php
+
+Replaces the `/notes/` post list (home, archives, search) with a clean,
+consistent layout across titled essays and titleless quick-posts:
+
+- Non-wrapping right-aligned dates (long titles wrap cleanly without squeezing
+  the date onto two lines).
+- Automatic ~200-character excerpts under titled posts, and ~240-character
+  excerpts with a `Read more →` link + clickable date permalink for titleless
+  posts.
+- Consistent spacing, hairline dividers, and mobile stacking without touching
+  the WordPress Site Editor database.
+
+### Install
+
+```sh
+mkdir -p _public_html_/notes/wp-content/mu-plugins
+cp wordpress/mu-plugins/notes-list.php _public_html_/notes/wp-content/mu-plugins/
+```
+
+On the server, copy it into `/var/www/emrahdiril/notes/wp-content/mu-plugins/`.
+To undo, delete the file.

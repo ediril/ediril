@@ -779,7 +779,7 @@ add_filter('document_title_parts', function ($parts) {
 }, 20);
 
 add_filter('render_block_core/post-title', function ($content, $block, $instance) {
-    if (trim((string) $content) !== '') {
+    if (function_exists('emd_notes_list_render') || trim((string) $content) !== '') {
         return $content;
     }
     $is_link = !empty($block['attrs']['isLink']);
@@ -803,7 +803,7 @@ add_filter('render_block_core/post-title', function ($content, $block, $instance
 }, 10, 3);
 
 add_filter('render_block_core/post-date', function ($content, $block, $instance) {
-    if (is_singular('post') || str_contains((string) $content, '<a ')) {
+    if (function_exists('emd_notes_list_render') || is_singular('post') || str_contains((string) $content, '<a ')) {
         return $content;
     }
     $post_id = isset($instance->context['postId']) ? (int) $instance->context['postId'] : get_the_ID();
