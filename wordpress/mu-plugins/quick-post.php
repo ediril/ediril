@@ -197,10 +197,25 @@ function emd_qp_parse_html_meta($html, $page_url) {
 }
 
 /**
- * Helper: linkify bare http(s) URLs in HTML without touching existing anchors/tags.
+ * Helper: render inline Markdown (**bold**, *italic*, ~~strike~~, `code`, [label](url))
+ * and auto-linkify bare http(s) URLs while leaving existing HTML tags, <code>, and <a> intact.
  */
-function emd_qp_linkify_html($html) {
-    $parts = preg_split('#(<a\b[^>]*>.*?</a>|<[^>]+>)#is', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+function emd_qp_inline_markdown($html) {
+    // 1. Convert inline `code` spans outside HTML tags first so their contents aren't formatted.
+    $parts = preg_split('#(<code\b[^>]*>.*?</code>|<a\b[^>]*>.*?</a>|<[^>]+>)#is', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+    if (!is_array($parts)) {
+        return $html;
+    }
+    foreach ($parts as $i => $part) {
+        if ($i % 2 === 1) {
+            continue;
+        }
+        $parts[$i] = preg_replace_callback('/`([^`\n]+)`/', fn($m) => '<code>' . $m[1] . '</code>', $part);
+    }
+    $html = implode('', $parts);
+
+    // 2. Convert Markdown links [text](https://...) outside <code> / <a> / tags.
+    $parts = preg_split('#(<code\b[^>]*>.*?</code>|<a\b[^>]*>.*?</a>|<[^>]+>)#is', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
     if (!is_array($parts)) {
         return $html;
     }
@@ -209,6 +224,29 @@ function emd_qp_linkify_html($html) {
             continue;
         }
         $parts[$i] = preg_replace_callback(
+            '/\[([^\]]+)\]\((https?:\/\/[^\s\)]+)\)/i',
+            fn($m) => '<a href="' . esc_url($m[2]) . '" target="_blank" rel="noopener noreferrer">' . $m[1] . '</a>',
+            $part
+        );
+    }
+    $html = implode('', $parts);
+
+    // 3. Convert **bold**, __bold__, ~~strike~~, *italic*, _italic_, and bare URLs outside <code> / <a> / tags.
+    $parts = preg_split('#(<code\b[^>]*>.*?</code>|<a\b[^>]*>.*?</a>|<[^>]+>)#is', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+    if (!is_array($parts)) {
+        return $html;
+    }
+    foreach ($parts as $i => $part) {
+        if ($i % 2 === 1) {
+            continue;
+        }
+        $text = $part;
+        $text = preg_replace('/\*\*([^\s*](?:[^*\n]*?[^\s*])?)\*\*/', '<strong>$1</strong>', $text);
+        $text = preg_replace('/(?<!\w)__([^\s_](?:[^_\n]*?[^\s_])?)__(?!\w)/', '<strong>$1</strong>', $text);
+        $text = preg_replace('/~~([^\s~](?:[^~\n]*?[^\s~])?)~~/', '<s>$1</s>', $text);
+        $text = preg_replace('/(?<!\*)\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)/', '<em>$1</em>', $text);
+        $text = preg_replace('/(?<!\w)_([^\s_](?:[^_\n]*?[^\s_])?)_(?!\w)/', '<em>$1</em>', $text);
+        $text = preg_replace_callback(
             '#\b(https?://[^\s<>"\'\)\]]+)#i',
             function ($m) {
                 $url = $m[1];
@@ -219,14 +257,171 @@ function emd_qp_linkify_html($html) {
                 }
                 return '<a href="' . esc_url($url) . '" target="_blank" rel="noopener noreferrer">' . esc_html($url) . '</a>' . $trail;
             },
-            $part
+            $text
         );
+        $parts[$i] = $text;
     }
     return implode('', $parts);
 }
 
 /**
- * Helper: convert sanitized composer HTML + attachments + embeds into WordPress Gutenberg blocks.
+ * Helper: parse Markdown lines (preserving inline HTML from toolbar) into WordPress Gutenberg blocks.
+ */
+function emd_qp_markdown_lines_to_blocks($raw_text, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id) {
+    $text = str_replace(["\r\n", "\r"], "\n", $raw_text);
+    $text = preg_replace('#<br\s*/?>#i', "\n", $text);
+    $lines = explode("\n", $text);
+    $n = count($lines);
+    $i = 0;
+
+    while ($i < $n) {
+        $line = $lines[$i];
+        $trimmed = trim($line);
+
+        if ($trimmed === '') {
+            $i++;
+            continue;
+        }
+
+        // Fenced code block: ```lang ... ```
+        if (preg_match('/^```([a-zA-Z0-9_-]*)\s*$/', $trimmed, $cm)) {
+            $i++;
+            $code_lines = [];
+            while ($i < $n && !preg_match('/^```\s*$/', trim($lines[$i]))) {
+                $code_lines[] = $lines[$i];
+                $i++;
+            }
+            if ($i < $n) {
+                $i++; // consume closing ```
+            }
+            $code_body = esc_html(html_entity_decode(implode("\n", $code_lines), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $blocks[] = "<!-- wp:code -->\n<pre class=\"wp-block-code\"><code>" . $code_body . "</code></pre>\n<!-- /wp:code -->";
+            continue;
+        }
+
+        // Horizontal rule: --- or ***
+        if (preg_match('/^(?:---+|\*\*\*+|___+)$/', $trimmed)) {
+            $blocks[] = "<!-- wp:separator -->\n<hr class=\"wp-block-separator has-alpha-channel-opacity\"/>\n<!-- /wp:separator -->";
+            $i++;
+            continue;
+        }
+
+        // Heading: # .. ######
+        if (preg_match('/^(#{1,6})\s+(.+)$/', $trimmed, $hm)) {
+            $level = strlen($hm[1]);
+            $heading = emd_qp_inline_markdown(trim($hm[2]));
+            $attrs = $level === 2 ? '' : ' {"level":' . $level . '}';
+            $blocks[] = "<!-- wp:heading{$attrs} -->\n<h{$level} class=\"wp-block-heading\">{$heading}</h{$level}>\n<!-- /wp:heading -->";
+            $i++;
+            continue;
+        }
+
+        // Blockquote: > ... (handles HTML-escaped &gt; as well)
+        if (preg_match('/^(?:>|&gt;)\s?(.*)$/', $trimmed)) {
+            $q_lines = [];
+            while ($i < $n && preg_match('/^(?:>|&gt;)\s?(.*)$/', trim($lines[$i]), $qm)) {
+                $q_lines[] = $qm[1];
+                $i++;
+            }
+            $q_body = emd_qp_inline_markdown(implode('<br>', $q_lines));
+            $blocks[] = "<!-- wp:quote -->\n<blockquote class=\"wp-block-quote\"><p>{$q_body}</p></blockquote>\n<!-- /wp:quote -->";
+            continue;
+        }
+
+        // Unordered list: * item / - item / + item (supports tight and loose blank-line-separated items)
+        if (preg_match('/^[-*+]\s+(.+)$/', $trimmed)) {
+            $items = [];
+            while ($i < $n) {
+                $t = trim($lines[$i]);
+                if (preg_match('/^[-*+]\s+(.+)$/', $t, $lm)) {
+                    $items[] = emd_qp_inline_markdown(trim($lm[1]));
+                    $i++;
+                    // Allow a single blank line if followed by another list item (loose list).
+                    if ($i < $n && trim($lines[$i]) === '' && ($i + 1) < $n && preg_match('/^[-*+]\s+(.+)$/', trim($lines[$i + 1]))) {
+                        $i++;
+                    }
+                } else {
+                    break;
+                }
+            }
+            $items_html = '';
+            foreach ($items as $item) {
+                $items_html .= "<!-- wp:list-item -->\n<li>{$item}</li>\n<!-- /wp:list-item -->\n";
+            }
+            $blocks[] = "<!-- wp:list -->\n<ul class=\"wp-block-list\">\n{$items_html}</ul>\n<!-- /wp:list -->";
+            continue;
+        }
+
+        // Ordered list: 1. item (supports tight and loose lists)
+        if (preg_match('/^\d+\.\s+(.+)$/', $trimmed)) {
+            $items = [];
+            while ($i < $n) {
+                $t = trim($lines[$i]);
+                if (preg_match('/^\d+\.\s+(.+)$/', $t, $lm)) {
+                    $items[] = emd_qp_inline_markdown(trim($lm[1]));
+                    $i++;
+                    if ($i < $n && trim($lines[$i]) === '' && ($i + 1) < $n && preg_match('/^\d+\.\s+(.+)$/', trim($lines[$i + 1]))) {
+                        $i++;
+                    }
+                } else {
+                    break;
+                }
+            }
+            $items_html = '';
+            foreach ($items as $item) {
+                $items_html .= "<!-- wp:list-item -->\n<li>{$item}</li>\n<!-- /wp:list-item -->\n";
+            }
+            $blocks[] = "<!-- wp:list {\"ordered\":true} -->\n<ol class=\"wp-block-list\">\n{$items_html}</ol>\n<!-- /wp:list -->";
+            continue;
+        }
+
+        // Paragraph: collect contiguous non-blank lines that don't begin another block construct.
+        $p_lines = [];
+        while ($i < $n) {
+            $t = trim($lines[$i]);
+            if ($t === '') {
+                break;
+            }
+            if (!empty($p_lines) && (
+                preg_match('/^```/', $t)
+                || preg_match('/^(?:---+|\*\*\*+|___+)$/', $t)
+                || preg_match('/^#{1,6}\s+/', $t)
+                || preg_match('/^(?:>|&gt;)\s?/', $t)
+                || preg_match('/^[-*+]\s+/', $t)
+                || preg_match('/^\d+\.\s+/', $t)
+            )) {
+                break;
+            }
+            $p_lines[] = $t;
+            $i++;
+        }
+
+        $joined = implode("\n", $p_lines);
+        $plain = trim(wp_strip_all_tags($joined));
+        $vid = emd_qp_youtube_id($plain);
+        if ($vid && isset($explicit_yt_by_id[$vid])) {
+            if (!isset($embedded_yt_ids[$vid])) {
+                $embedded_yt_ids[$vid] = true;
+                $blocks[] = emd_qp_youtube_block($explicit_yt_by_id[$vid]);
+            }
+            continue;
+        }
+        $xs = emd_qp_x_status($plain);
+        if ($xs && isset($explicit_x_by_id[$xs['id']])) {
+            if (!isset($embedded_x_ids[$xs['id']])) {
+                $embedded_x_ids[$xs['id']] = true;
+                $blocks[] = emd_qp_x_block($explicit_x_by_id[$xs['id']]);
+            }
+            continue;
+        }
+
+        $rendered_lines = array_map('emd_qp_inline_markdown', $p_lines);
+        $blocks[] = "<!-- wp:paragraph -->\n<p>" . implode("<br>", $rendered_lines) . "</p>\n<!-- /wp:paragraph -->";
+    }
+}
+
+/**
+ * Helper: convert sanitized composer HTML/Markdown + attachments + embeds into WordPress Gutenberg blocks.
  */
 function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_preview = null, $x_urls = []) {
     $allowed = [
@@ -257,7 +452,7 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
     $clean = preg_replace('#<(/?)b\b#i', '<$1strong', $clean);
     $clean = preg_replace('#<(/?)i\b#i', '<$1em', $clean);
 
-    // Ensure top-level text and divs become clean paragraphs/blocks via DOMDocument.
+    // Ensure top-level text and divs become clean Markdown/Gutenberg blocks via DOMDocument.
     $blocks = [];
     $embedded_yt_ids = [];
     $explicit_yt_by_id = [];
@@ -285,74 +480,59 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
 
         $root = $dom->getElementById('emd-root');
         if ($root) {
-            $emit_paragraphs = function ($html_str) use (&$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id) {
-                // Split on double <br> OR blank lines (\n\n) so pasted plain text keeps paragraph breaks.
-                $normalized = preg_replace('/\n{2,}/', '<br><br>', $html_str);
-                $normalized = preg_replace('/\n/', '<br>', $normalized);
-                $trimmed = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $normalized));
-                if ($trimmed === '') {
+            $md_buf = [];
+            $flush_md = function () use (&$md_buf, &$blocks, &$embedded_yt_ids, $explicit_yt_by_id, &$embedded_x_ids, $explicit_x_by_id) {
+                if (empty($md_buf)) {
                     return;
                 }
-                $chunks = preg_split('#(?:<br\s*/?>\s*){2,}#i', $trimmed);
-                foreach ($chunks as $chunk) {
-                    $chunk = trim(preg_replace('#^(?:<br\s*/?>\s*)+|(?:<br\s*/?>\s*)+$#i', '', $chunk));
-                    if ($chunk === '' || trim(wp_strip_all_tags($chunk)) === '') {
-                        continue;
-                    }
-                    $plain = trim(wp_strip_all_tags($chunk));
-                    $vid = emd_qp_youtube_id($plain);
-                    if ($vid && isset($explicit_yt_by_id[$vid])) {
-                        if (!isset($embedded_yt_ids[$vid])) {
-                            $embedded_yt_ids[$vid] = true;
-                            $blocks[] = emd_qp_youtube_block($explicit_yt_by_id[$vid]);
-                        }
-                        continue;
-                    }
-                    $xs = emd_qp_x_status($plain);
-                    if ($xs && isset($explicit_x_by_id[$xs['id']])) {
-                        if (!isset($embedded_x_ids[$xs['id']])) {
-                            $embedded_x_ids[$xs['id']] = true;
-                            $blocks[] = emd_qp_x_block($explicit_x_by_id[$xs['id']]);
-                        }
-                        continue;
-                    }
-                    $chunk = emd_qp_linkify_html($chunk);
-                    $blocks[] = "<!-- wp:paragraph -->\n<p>" . $chunk . "</p>\n<!-- /wp:paragraph -->";
-                }
+                $joined = implode("\n", $md_buf);
+                $md_buf = [];
+                emd_qp_markdown_lines_to_blocks($joined, $blocks, $embedded_yt_ids, $explicit_yt_by_id, $embedded_x_ids, $explicit_x_by_id);
             };
 
-            $inline_buf = '';
-            $flush_inline = function () use (&$inline_buf, $emit_paragraphs) {
-                $buf = $inline_buf;
-                $inline_buf = '';
-                if ($buf !== '') {
-                    $emit_paragraphs($buf);
+            $inline_line = '';
+            $push_inline = function () use (&$inline_line, &$md_buf) {
+                if ($inline_line !== '') {
+                    $md_buf[] = $inline_line;
+                    $inline_line = '';
                 }
             };
 
             foreach ($root->childNodes as $node) {
                 if ($node->nodeType === XML_TEXT_NODE) {
-                    $inline_buf .= esc_html($node->nodeValue);
+                    $inline_line .= esc_html($node->nodeValue);
                     continue;
                 }
                 if ($node->nodeType !== XML_ELEMENT_NODE) {
                     continue;
                 }
                 $tag = strtolower($node->nodeName);
-                if (in_array($tag, ['p', 'div'], true)) {
-                    $flush_inline();
+                if ($tag === 'br') {
+                    $inline_line .= "\n";
+                } elseif (in_array($tag, ['p', 'div'], true)) {
+                    $push_inline();
                     $inner = '';
                     foreach ($node->childNodes as $child) {
                         $inner .= $dom->saveHTML($child);
                     }
-                    $emit_paragraphs($inner);
+                    // Empty <div><br></div> represents a blank line in contenteditable.
+                    $plain_inner = trim(preg_replace('#<br\s*/?>#i', '', $inner));
+                    if ($plain_inner === '') {
+                        $md_buf[] = '';
+                    } else {
+                        $md_buf[] = $inner;
+                        if ($tag === 'p') {
+                            $md_buf[] = '';
+                        }
+                    }
                 } elseif ($tag === 'blockquote') {
-                    $flush_inline();
+                    $push_inline();
+                    $flush_md();
                     $inner = '';
                     foreach ($node->childNodes as $child) {
                         $inner .= $dom->saveHTML($child);
                     }
-                    $inner = trim(emd_qp_linkify_html($inner));
+                    $inner = trim(emd_qp_inline_markdown($inner));
                     if ($inner !== '') {
                         if (!preg_match('#^<p\b#i', $inner)) {
                             $inner = '<p>' . $inner . '</p>';
@@ -360,7 +540,8 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                         $blocks[] = "<!-- wp:quote -->\n<blockquote class=\"wp-block-quote\">" . $inner . "</blockquote>\n<!-- /wp:quote -->";
                     }
                 } elseif ($tag === 'ul' || $tag === 'ol') {
-                    $flush_inline();
+                    $push_inline();
+                    $flush_md();
                     $items_html = '';
                     foreach ($node->childNodes as $li) {
                         if ($li->nodeType === XML_ELEMENT_NODE && strtolower($li->nodeName) === 'li') {
@@ -368,7 +549,7 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                             foreach ($li->childNodes as $c) {
                                 $li_inner .= $dom->saveHTML($c);
                             }
-                            $li_inner = trim(emd_qp_linkify_html($li_inner));
+                            $li_inner = trim(emd_qp_inline_markdown($li_inner));
                             if ($li_inner !== '') {
                                 $items_html .= "<!-- wp:list-item -->\n<li>" . $li_inner . "</li>\n<!-- /wp:list-item -->\n";
                             }
@@ -379,13 +560,14 @@ function emd_qp_build_blocks($raw_html, $youtube_urls = [], $images = [], $link_
                         $blocks[] = "<!-- wp:list{$ordered} -->\n<{$tag} class=\"wp-block-list\">\n{$items_html}</{$tag}>\n<!-- /wp:list -->";
                     }
                 } else {
-                    $inline_buf .= $dom->saveHTML($node);
+                    $inline_line .= $dom->saveHTML($node);
                 }
             }
-            $flush_inline();
+            $push_inline();
+            $flush_md();
         }
     } elseif ($clean !== '') {
-        $blocks[] = "<!-- wp:paragraph -->\n<p>" . emd_qp_linkify_html($clean) . "</p>\n<!-- /wp:paragraph -->";
+        emd_qp_markdown_lines_to_blocks($clean, $blocks, $embedded_yt_ids, $explicit_yt_by_id, $embedded_x_ids, $explicit_x_by_id);
     }
 
     // Append any explicit YouTube or X embeds that weren't already placed inline.
@@ -585,8 +767,9 @@ function emd_qp_parse_past_date($raw, ?DateTimeImmutable $now = null) {
 /**
  * Titleless post display improvements:
  * 1) Give titleless single posts a sensible <title> from their content (unless subtitle.php already set one).
- * 2) In query loops (/notes/ index, archives), render a clickable text snippet where an empty title would otherwise leave a blank row.
- * 3) Style .emd-link-card preview cards cleanly on the front end.
+ * 2) In post lists (/notes/ index, archives), render the actual formatted post content inline (WordPress Aside/Status microblog style)
+ *    with the date linking to the post permalink — no fake truncated title.
+ * 3) Style .emd-micro-post and .emd-link-card cleanly on the front end.
  */
 add_filter('document_title_parts', function ($parts) {
     if (is_singular('post') && trim((string) ($parts['title'] ?? '')) === '') {
@@ -596,11 +779,10 @@ add_filter('document_title_parts', function ($parts) {
 }, 20);
 
 add_filter('render_block_core/post-title', function ($content, $block, $instance) {
-    if (trim((string) $content) !== '') {
+    static $rendering_micro = false;
+    if ($rendering_micro || trim((string) $content) !== '') {
         return $content;
     }
-    // Only fill in a clickable snippet when the post-title block is rendered as a link
-    // (post lists, /notes/ index, archives) so single post pages stay genuinely titleless.
     $is_link = !empty($block['attrs']['isLink']);
     if (!$is_link && is_singular('post')) {
         return $content;
@@ -609,20 +791,52 @@ add_filter('render_block_core/post-title', function ($content, $block, $instance
     if (!$post_id || trim((string) get_the_title($post_id)) !== '') {
         return $content;
     }
-    $snippet = emd_qp_text_snippet($post_id, 90);
-    $permalink = get_permalink($post_id);
-    if (!$permalink || $snippet === '') {
+    $post = get_post($post_id);
+    if (!$post) {
         return $content;
     }
-    return '<p class="wp-block-post-title emd-titleless-snippet"><a href="' . esc_url($permalink) . '">' . esc_html($snippet) . '</a></p>';
+    $rendering_micro = true;
+    $rendered = apply_filters('the_content', $post->post_content);
+    $rendering_micro = false;
+    return '<div class="emd-micro-post">' . $rendered . '</div>';
+}, 10, 3);
+
+add_filter('render_block_core/post-date', function ($content, $block, $instance) {
+    if (is_singular('post') || str_contains((string) $content, '<a ')) {
+        return $content;
+    }
+    $post_id = isset($instance->context['postId']) ? (int) $instance->context['postId'] : get_the_ID();
+    if (!$post_id || trim((string) get_the_title($post_id)) !== '') {
+        return $content;
+    }
+    $permalink = get_permalink($post_id);
+    if (!$permalink) {
+        return $content;
+    }
+    return preg_replace(
+        '#(<time\b[^>]*>.*?</time>)#is',
+        '<a class="emd-micro-date-link" href="' . esc_url($permalink) . '">$1</a>',
+        $content,
+        1
+    );
 }, 10, 3);
 
 add_action('wp_head', function () {
     ?>
 <style id="emd-quick-post-front">
-.emd-titleless-snippet{margin:0;font-size:1.05rem;line-height:1.4;font-weight:400;min-width:0;}
-.emd-titleless-snippet a{text-decoration:none;}
-.emd-titleless-snippet a:hover{text-decoration:underline;}
+.wp-block-group:has(> .emd-micro-post){flex-wrap:wrap !important;align-items:flex-start !important;gap:0.35rem 1rem;}
+.wp-block-group:has(> .emd-micro-post) > .wp-block-spacer{display:none;}
+.wp-block-group:has(> .emd-micro-post) > .wp-block-post-date{order:-1;width:100%;text-align:left !important;font-size:.85rem;opacity:.68;}
+.emd-micro-date-link{color:inherit;text-decoration:none;}
+.emd-micro-date-link:hover{text-decoration:underline;}
+.emd-micro-post{width:100%;border-left:2px solid rgba(128,128,128,.3);padding-left:1rem;margin:.15rem 0 .5rem;font-size:1rem;line-height:1.6;}
+.emd-micro-post > :first-child{margin-top:0;}
+.emd-micro-post > :last-child{margin-bottom:0;}
+.emd-micro-post p,.emd-micro-post ul,.emd-micro-post ol,.emd-micro-post blockquote,.emd-micro-post pre{margin:.65rem 0;}
+.emd-micro-post ul,.emd-micro-post ol{padding-left:1.35rem;}
+.emd-micro-post li{margin:.3rem 0;}
+.entry-content code,.emd-micro-post code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.9em;background:rgba(128,128,128,.12);padding:.1em .35em;border-radius:4px;}
+.entry-content pre code,.emd-micro-post pre code{background:none;padding:0;}
 .emd-link-card{display:flex;flex-direction:column;border:1px solid rgba(128,128,128,.28);border-radius:14px;overflow:hidden;text-decoration:none !important;color:inherit !important;margin:1.25rem 0;transition:border-color .15s ease,background-color .15s ease;}
 .emd-link-card:hover{border-color:rgba(128,128,128,.55);background-color:rgba(128,128,128,.04);}
 .emd-link-card__media{display:block;width:100%;max-height:340px;overflow:hidden;background:rgba(128,128,128,.08);border-bottom:1px solid rgba(128,128,128,.18);}
@@ -806,12 +1020,18 @@ add_action('rest_api_init', function () {
                 return new WP_Error('empty_post', 'Write something or attach media before posting.', ['status' => 400]);
             }
 
-            // Generate a clean, short slug from the first ~6 words so permalinks stay readable while post_title stays empty.
-            $plain = trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags($html)));
-            $plain_no_urls = trim(preg_replace('#https?://\S+#i', '', $plain));
-            $words = preg_split('/\s+/u', $plain_no_urls, 7);
-            $slug_seed = implode(' ', array_slice(array_filter($words), 0, 6));
-            $post_name = sanitize_title($slug_seed);
+            // Use custom slug if supplied; otherwise derive a short slug from the first ~6 words.
+            $custom_slug = trim((string) ($req->get_param('slug') ?? ''));
+            if ($custom_slug !== '') {
+                $post_name = sanitize_title($custom_slug);
+            } else {
+                $plain = trim(preg_replace('/\s+/u', ' ', wp_strip_all_tags($html)));
+                $plain_no_urls = trim(preg_replace('#https?://\S+#i', '', $plain));
+                $plain_no_md = trim(preg_replace('/[*_`#>~\[\]]+/', '', $plain_no_urls));
+                $words = preg_split('/\s+/u', $plain_no_md, 7);
+                $slug_seed = implode(' ', array_slice(array_filter($words), 0, 6));
+                $post_name = sanitize_title($slug_seed);
+            }
 
             $post_args = [
                 'post_type' => 'post',
@@ -1154,6 +1374,35 @@ body {
     gap: 0.5rem;
     align-items: center;
 }
+.slug-row {
+    margin-top: 0.8rem;
+    padding-top: 0.7rem;
+    border-top: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 0.2rem;
+    font-size: 0.82rem;
+    color: var(--muted);
+}
+.slug-prefix {
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.slug-input {
+    flex: 1;
+    min-width: 0;
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 0.22rem 0.45rem;
+    color: var(--text);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.82rem;
+    outline: none;
+}
+.slug-input:hover { border-color: var(--border); }
+.slug-input:focus { border-color: var(--accent); background: var(--bg); }
 .cat-chips {
     display: flex;
     flex-wrap: wrap;
@@ -1335,6 +1584,11 @@ body {
             </div>
         </div>
 
+        <div class="slug-row">
+            <span class="slug-prefix"><?php echo esc_html(preg_replace('#^https?://#', '', trailingslashit($home))); ?></span>
+            <input type="text" id="slugInput" class="slug-input" placeholder="auto-slug" title="URL slug (auto-generated; edit to customize)" aria-label="Post URL slug">
+        </div>
+
         <div class="meta-row">
             <div class="cat-chips" id="catChips">
                 <?php foreach ($categories as $cat):
@@ -1394,10 +1648,49 @@ body {
     const banner = document.getElementById('banner');
     const imageBtn = document.getElementById('imageBtn');
     const imageInput = document.getElementById('imageInput');
+    const slugInput = document.getElementById('slugInput');
     const tagsInput = document.getElementById('tagsInput');
     const dateInput = document.getElementById('dateInput');
     const datePickerBtn = document.getElementById('datePickerBtn');
     const datePicker = document.getElementById('datePicker');
+
+    let slugManual = false;
+
+    function slugify(text) {
+        const cleaned = (text || '')
+            .replace(/https?:\/\/\S+/gi, '')
+            .replace(/[*_`#>~\[\]()]+/g, ' ')
+            .trim();
+        const words = cleaned.split(/\s+/).filter(Boolean).slice(0, 6).join(' ');
+        return words
+            .toLowerCase()
+            .normalize('NFKD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/[^a-z0-9]+/g, '-')
+            .replace(/^-+|-+$/g, '');
+    }
+
+    function syncAutoSlug() {
+        if (!slugManual) {
+            slugInput.value = slugify(editor.innerText || '');
+        }
+    }
+
+    slugInput.addEventListener('input', () => {
+        const val = slugInput.value.trim();
+        slugManual = val !== '';
+    });
+    slugInput.addEventListener('blur', () => {
+        if (slugInput.value.trim() === '') {
+            slugManual = false;
+            syncAutoSlug();
+        } else {
+            slugInput.value = slugInput.value
+                .toLowerCase()
+                .replace(/[^a-z0-9-]+/g, '-')
+                .replace(/^-+|-+$/g, '');
+        }
+    });
 
     function localNowIso() {
         const d = new Date();
@@ -1487,6 +1780,7 @@ body {
     function updateCharCount() {
         const text = (editor.innerText || '').trim();
         charCount.textContent = text.length;
+        syncAutoSlug();
     }
 
     // Category chips toggle styling
@@ -1866,6 +2160,7 @@ body {
                     link_preview: state.linkPreview,
                     categories,
                     tags: tagsInput.value,
+                    slug: slugInput.value.trim(),
                     date: postDate,
                     status,
                 }),
@@ -1877,6 +2172,8 @@ body {
 
             // Reset composer for the next post
             editor.innerHTML = '';
+            slugInput.value = '';
+            slugManual = false;
             tagsInput.value = '';
             dateInput.value = '';
             datePicker.value = '';

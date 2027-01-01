@@ -67,12 +67,11 @@ linked under Posts → Quick Post and the admin bar's `+ New` menu) for
 publishing titleless posts directly to WordPress:
 
 - Returns a standard `404` when not logged in (or without `publish_posts`).
-- Rich text toolbar (bold, italic, strikethrough, inline code, quote, bullet
-  list, links) + clean HTML paste from X.
+- Markdown input + rich-text toolbar (paragraphs, bullet/numbered lists, bold, italic, strikethrough, inline & fenced code, quotes, headings, links) + clean paste from X.
 - Drag-and-drop or clipboard-paste images straight to the WordPress Media Library.
 - Auto-detects YouTube URLs and X/Twitter status URLs (saves native WordPress embed blocks and registers `x.com` oEmbed) plus web links (fetches Open Graph preview image/title/description and embeds a dismissible link preview card).
-- Category picker, optional tags, optional past date/datetime/timestamp (supports picker, `YYYY-MM-DD HH:MM`, ISO 8601, Unix seconds/ms, or X timestamps like `3:45 PM · Dec 15, 2026`; blank = now; future rejected), and `Cmd+Enter` to post.
-- Renders titleless posts cleanly in `/notes/` listings and `<title>` tags.
+- Editable URL slug preview (auto-generated from opening words), category picker, optional tags, optional past date/datetime/timestamp (supports picker, `YYYY-MM-DD HH:MM`, ISO 8601, Unix seconds/ms, or X timestamps like `3:45 PM · Dec 15, 2026`; blank = now; future rejected), and `Cmd+Enter` to post.
+- Renders titleless posts inline as micro-posts in `/notes/` (with clickable date permalinks) and sets `<title>` automatically.
 
 ### Install
 
