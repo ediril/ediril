@@ -80,10 +80,8 @@ function emd_notes_list_render($content) {
                 ? '<p class="emd-note-excerpt">' . esc_html($excerpt) . '</p>'
                 : '';
             $rows[] = '<li class="emd-note-row emd-note-row--titled post-' . $post_id . '">'
-                . '<div class="emd-note-header">'
                 . '<h2 class="emd-note-title"><a href="' . esc_url($permalink) . '">' . esc_html(html_entity_decode($title, ENT_QUOTES | ENT_HTML5, 'UTF-8')) . '</a></h2>'
-                . '<time class="emd-note-date" datetime="' . esc_attr($date_iso) . '">' . esc_html($date_display) . '</time>'
-                . '</div>'
+                . '<div class="emd-note-meta"><time class="emd-note-date" datetime="' . esc_attr($date_iso) . '">' . esc_html($date_display) . '</time></div>'
                 . $excerpt_html
                 . '</li>';
         } else {
@@ -144,20 +142,12 @@ header.wp-block-template-part .wp-block-site-title {
 .emd-note-row:last-child {
     border-bottom: none;
 }
-.emd-note-header {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 1.5rem;
-}
 .emd-note-title {
     margin: 0;
     font-family: var(--wp--preset--font-family--heading, Georgia, serif);
     font-size: clamp(1.25rem, 1.25rem + ((1vw - 0.2rem) * 0.9), 1.75rem);
     font-weight: 400;
     line-height: 1.2;
-    min-width: 0;
-    flex: 1 1 auto;
 }
 .emd-note-title a {
     color: var(--wp--preset--color--contrast, inherit);
@@ -167,12 +157,13 @@ header.wp-block-template-part .wp-block-site-title {
     text-decoration: underline;
     text-underline-offset: 3px;
 }
+.emd-note-meta {
+    margin-top: 0.25rem;
+}
 .emd-note-date {
     font-family: var(--wp--preset--font-family--body, sans-serif);
-    font-size: 0.9rem;
+    font-size: 0.88rem;
     color: var(--wp--preset--color--contrast-2, #636363);
-    white-space: nowrap;
-    flex-shrink: 0;
 }
 .emd-note-date-link {
     text-decoration: none;
@@ -185,7 +176,7 @@ header.wp-block-template-part .wp-block-site-title {
     margin-bottom: 0.4rem;
 }
 .emd-note-excerpt {
-    margin: 0.45rem 0 0;
+    margin: 0.5rem 0 0;
     font-family: var(--wp--preset--font-family--body, sans-serif);
     font-size: 0.95rem;
     line-height: 1.55;
@@ -207,12 +198,6 @@ header.wp-block-template-part .wp-block-site-title {
 .emd-note-more:hover {
     color: var(--wp--preset--color--contrast, inherit);
     text-decoration: underline;
-}
-@media (max-width: 640px) {
-    .emd-note-header {
-        flex-direction: column;
-        gap: 0.25rem;
-    }
 }
 @media (prefers-color-scheme: dark) {
     :root,

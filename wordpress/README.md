@@ -91,7 +91,7 @@ site header with the posts, and adds automatic system dark mode:
 
 - Aligns the header (`Emrah's Notes`, larger typography), post list, and footer
   to the same `820px` wide container on desktop.
-- Non-wrapping right-aligned dates for titled posts, and a clickable
+- Dates placed cleanly under titles on titled posts, and a clickable
   date+time header (`December 30, 2026 · 3:32 PM`) above titleless posts.
 - Automatic excerpts on all posts (`Read more →` when truncated on titleless
   posts) and system dark mode via `prefers-color-scheme: dark`.
